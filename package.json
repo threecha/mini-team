@@ -1,0 +1,16 @@
+{
+  "name": "miniteam",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "mt": "./src/cli.ts"
+  },
+  "scripts": {
+    "check": "node --check src/cli.ts",
+    "test": "node --test tests/*.test.ts"
+  },
+  "engines": {
+    "node": ">=26"
+  }
+}
