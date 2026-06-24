@@ -8,11 +8,12 @@ The first version intentionally avoids a daemon, RPC server, message queue, vect
 
 ```bash
 npm link
-git clone git@github.com:threecha/miniteam-ledger.git ~/.miniteam-ledger
+git clone git@github.com:<you>/miniteam-ledger.git ~/.miniteam-ledger
 mt init --home ~/.miniteam-ledger
-mt issue create --title "Fix production progress validation" --project facos-apis
+mt issue create --title "Fix login validation" --project example-project
 mt context build ISSUE-20260624-213000
 mt run create ISSUE-20260624-213000 --role coordinator
+OPENAI_API_KEY=... mt run exec ISSUE-20260624-213000 --role developer
 mt work resume ISSUE-20260624-213000
 ```
 
@@ -22,7 +23,7 @@ mt work resume ISSUE-20260624-213000
 2. Keep your task ledger in a separate Git repository.
 3. Create or append a Markdown issue in that ledger.
 4. Build a context pack for the current minimal verifiable task.
-5. Start short-lived agent runs and append checkpoints.
+5. Start short-lived agent runs, optionally execute a model run with `mt run exec`, and append checkpoints.
 6. Commit work in the target project branch when a minimal task is done.
 7. Sync the ledger through GitHub so another computer can resume.
 
@@ -31,6 +32,9 @@ mt work resume ISSUE-20260624-213000
 - `mt sync` only syncs the ledger repository.
 - `mt work checkpoint` commits only when `--message` is provided.
 - `mt work checkpoint` pushes only when `--push` is provided.
+- `mt work checkpoint` runs project verification only when `--verify` is provided.
+- Projects can require product, developer, and tester agent acceptance before `mt work checkpoint` may commit or push.
+- Projects can require `--verify` before `mt work checkpoint` may commit or push.
 - Commit messages are rejected if they contain AI/tool attribution.
 - Main branches are not pushed or released by this tool.
 
@@ -69,6 +73,20 @@ agents/
 templates/
 ```
 
-## facos-apis
+## Project Config
 
-`mt init --home <ledger-repo>` writes a starter `projects/facos-apis.yml` into the ledger repository. Edit its `repo` path on each computer if your checkout path differs.
+`mt init --home <ledger-repo>` writes a starter `projects/example-project.yml` into the ledger repository. Rename it and edit its `repo` path for each code project you want to manage.
+
+The starter config enables the default submission gate:
+
+```yaml
+required_acceptance_roles:
+  - product
+  - developer
+  - tester
+acceptance_pass_phrase: ACCEPTED
+require_acceptance_before_checkpoint: true
+require_verification_before_commit: true
+```
+
+With that policy enabled, each role needs a completed `AgentRun` whose summary includes `ACCEPTED` before a checkpoint can commit or push.

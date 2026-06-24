@@ -71,15 +71,18 @@ export async function findIssue(root: string, id: string): Promise<IssueRecord> 
   throw new Error(`Issue not found: ${id}`);
 }
 
-export async function listIssues(root: string, status?: string): Promise<IssueRecord[]> {
-  const dirs = status
-    ? [status === "epic" ? epicDir(root) : issueDir(root, status)]
+export async function listIssues(root: string, options: { status?: string; project?: string } = {}): Promise<IssueRecord[]> {
+  const dirs = options.status
+    ? [options.status === "epic" ? epicDir(root) : issueDir(root, options.status)]
     : [epicDir(root), ...STATUS_DIRS.map((item) => issueDir(root, item))];
   const records: IssueRecord[] = [];
   for (const dir of dirs) {
     for (const file of await listFiles(dir)) {
       if (!file.endsWith(".md")) continue;
-      records.push(await readIssueFile(file));
+      const issue = await readIssueFile(file);
+      if (!options.project || issue.frontmatter.project === options.project) {
+        records.push(issue);
+      }
     }
   }
   return records.sort((left, right) => left.frontmatter.created_at.localeCompare(right.frontmatter.created_at));
@@ -140,4 +143,30 @@ export async function createChildrenFromEpic(root: string, epicId: string, title
   epic.body += `\n## Split Result ${nowIso()}\n${childIds.map((childId) => `- ${childId}`).join("\n")}\n`;
   await saveIssue(epic);
   return children;
+}
+
+export async function summarizeEpic(root: string, epicId: string): Promise<string> {
+  const epic = await findIssue(root, epicId);
+  if (epic.frontmatter.type !== "epic") throw new Error(`${epicId} is not an epic.`);
+  const childIds = epic.frontmatter.children ?? [];
+  const children = await Promise.all(childIds.map((childId) => findIssue(root, childId).catch(() => undefined)));
+  const foundChildren = children.filter((child): child is IssueRecord => Boolean(child));
+  const counts = new Map<string, number>();
+  for (const child of foundChildren) {
+    counts.set(child.frontmatter.status, (counts.get(child.frontmatter.status) ?? 0) + 1);
+  }
+  const statusSummary = [...counts.entries()]
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([status, count]) => `${status}: ${count}`)
+    .join(", ") || "no child issues";
+  const missing = childIds.length - foundChildren.length;
+  const childLines = foundChildren.map((child) => {
+    return `- ${child.frontmatter.id}\t${child.frontmatter.status}\t${child.frontmatter.project ?? "-"}\t${child.frontmatter.title}`;
+  });
+  return `Epic ${epic.frontmatter.id}: ${epic.frontmatter.title}
+
+Children: ${foundChildren.length}${missing ? ` (${missing} missing)` : ""}
+Status: ${statusSummary}
+
+${childLines.join("\n") || "No child issues yet."}`;
 }

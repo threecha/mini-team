@@ -30,10 +30,10 @@ export async function initLedger(root: string): Promise<string[]> {
     created.push(marker);
   }
 
-  const facosProject = join(root, "projects", "facos-apis.yml");
-  if (!exists(facosProject)) {
-    await writeText(facosProject, projectTemplate);
-    created.push(facosProject);
+  const exampleProject = join(root, "projects", "example-project.yml");
+  if (!exists(exampleProject)) {
+    await writeText(exampleProject, projectTemplate);
+    created.push(exampleProject);
   }
 
   const rules = join(root, "agents", "team-rules.md");

@@ -32,7 +32,7 @@
 
 ### 工具仓库
 
-工具仓库是 `threecha/mini-team`，只保存：
+工具仓库是 `miniteam` CLI 源码仓库，只保存：
 
 ```text
 src/
@@ -63,7 +63,7 @@ CLI 通过代码检测并拒绝把工具仓库作为 ledger root。
 ```text
 ~/.miniteam-ledger
 ~/Documents/miniteam-ledger
-git@github.com:threecha/miniteam-ledger.git
+git@github.com:<you>/miniteam-ledger.git
 ```
 
 账本目录结构：
@@ -108,7 +108,7 @@ id: ISSUE-20260624-213000
 title: Example task
 status: open
 type: task
-project: facos-apis
+project: example-project
 repo: /path/to/project
 branch: work/issue-xxx
 priority: normal
@@ -136,17 +136,16 @@ children:
 示例：
 
 ```yaml
-key: facos-apis
-name: FacOS APIs
-repo: /Users/admin/workInLJ/IdeaProjects/facos-apis
+key: example-project
+name: Example Project
+repo: /absolute/path/to/example-project
 remote: origin
 branch_prefix: work/
-default_base_branch: featx/new-workflow
+default_base_branch: main
 read_first:
   - AGENTS.md
-  - .agents/spec/repo-architecture.md
 verify:
-  compile: sbt --client "facosAgg/Test/compile"
+  test: npm test
 commit_style: conventional
 forbidden_commit_terms:
   - AI
@@ -166,7 +165,7 @@ AgentRun 是一次短生命周期执行记录，存放在 `runs/<issue-id>/`。
   "role": "coordinator",
   "status": "created",
   "machine": "host",
-  "project": "facos-apis",
+  "project": "example-project",
   "context_pack": "contexts/ISSUE-xxx/context-xxx.md",
   "input_refs": [],
   "output_refs": [],
@@ -195,12 +194,44 @@ created
 - 生成 context pack
 - 获取 issue lease
 - 持久化 run JSON
+- 通过 `mt run exec` 调用 OpenAI Responses API 执行一次模型 run
+- 保存模型输出并释放 lease
+- 通过 `mt run complete` / `mt run fail` / `mt run block` 手工收尾 run
 
 当前 CLI 不负责：
 
-- 直接调用模型
 - 维持 agent daemon
 - agent 间 RPC 通信
+- 自动给模型暴露本地 shell、编辑器或 patch 工具
+
+## Model Runner
+
+`mt run exec <issue-id>` 是第一版的最小模型调用入口。
+
+执行流程：
+
+1. 创建 AgentRun，状态为 `running`。
+2. 生成 context pack。
+3. 获取 issue lease。
+4. 读取 context pack 内容。
+5. 调用 OpenAI Responses API。
+6. 将模型输出保存到 `runs/<issue-id>/<run-id>-output.md`。
+7. 更新 run JSON 为 `completed`，写入 `ended_at`、`summary`、`output_refs`。
+8. 释放 issue lease。
+9. 将 run 摘要 append 到 issue progress log。
+
+配置：
+
+```bash
+export OPENAI_API_KEY=...
+export MINITEAM_MODEL=gpt-5.5
+mt run exec ISSUE-xxx --role developer
+mt run exec ISSUE-xxx --role reviewer --model gpt-5.5
+```
+
+`OPENAI_BASE_URL` 仅用于测试或代理环境，默认是 `https://api.openai.com/v1`。
+
+当前 runner 使用文本输入输出，不给模型提供本地工具调用能力。因此它能产出分析、计划、审查、任务拆分和建议补丁，但不能自动修改业务仓库。后续若要实现“模型直接改代码”，需要增加受控工具层，例如 patch proposal、用户确认、验证、checkpoint 的完整链路。
 
 ## 上下文策略
 
@@ -256,6 +287,7 @@ created
 职责：
 
 - 记录当前 repo、branch、status。
+- 传入 `--verify` 时执行 project config 中的 `verify` 命令。
 - 传入 `--message` 时提交代码。
 - 传入 `--push` 时推送当前任务分支。
 
@@ -263,6 +295,7 @@ created
 
 - 没有 `--message` 不创建 commit。
 - 没有 `--push` 不推送。
+- 没有 `--verify` 不执行验证命令。
 - commit message 必须符合约定。
 - push 时拒绝受保护分支。
 

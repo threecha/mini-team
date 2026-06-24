@@ -4,14 +4,14 @@
 
 `miniteam` 是一个个人 AI 研发团队 CLI。它服务的是“一个人同时管理多个软件项目、多个 AI/Codex 工作线程、多个电脑环境”的真实研发场景。
 
-工具源码放在 `threecha/mini-team`。运行时任务账本放在独立 Git 仓库中，例如 `threecha/miniteam-ledger` 或本地 `~/.miniteam-ledger`。工具仓库只做 CLI 迭代，账本仓库只保存任务、进展、上下文、AgentRun 和交付记录。
+工具源码放在独立的 `miniteam` 工具仓库。运行时任务账本放在独立 Git 仓库中，例如 `<you>/miniteam-ledger` 或本地 `~/.miniteam-ledger`。工具仓库只做 CLI 迭代，账本仓库只保存任务、进展、上下文、AgentRun 和交付记录。
 
-第一版目标不是做 Web 管理台，也不是做实时 agent runtime，而是把一个稳定的个人研发团队工作流落地：
+第一版目标不是做 Web 管理台，也不是做实时 agent runtime，而是把一个稳定的个人研发团队工作流落地。CLI 支持显式的一次性模型调用，但不维持长期在线 agent：
 
 - 用户输入需求。
 - CLI 创建或读取账本 issue。
 - CLI 生成 bounded context pack。
-- Codex/agent 以短生命周期 run 执行任务。
+- CLI 生成 bounded context pack，并通过 `mt run exec` 调用模型完成一次短生命周期 run。
 - 进展、问题、checkpoint 写回账本。
 - 代码在业务项目自己的任务分支中提交。
 - 用户在家里或公司电脑都能通过账本和业务分支恢复现场。
@@ -25,7 +25,7 @@
 - 需要在多台电脑之间恢复任务现场的人。
 - 希望用 issue/checkpoint 管理 AI 工作流，而不是依赖聊天历史的人。
 
-当前首个真实适配项目是 `facos-apis`，但产品设计是多项目通用的。
+项目配置是多项目通用的；初始化时只生成一个可重命名的 `example-project` 示例配置。
 
 ## 核心问题
 
@@ -70,7 +70,7 @@
 
 一个账本可以管理多个项目。项目配置放在账本仓库的 `projects/` 下，例如：
 
-- `projects/facos-apis.yml`
+- `projects/example-project.yml`
 - `projects/mini-team.yml`
 - `projects/personal-site.yml`
 
@@ -132,6 +132,10 @@ agent 不是长期在线角色，而是一次短生命周期执行。
 - tester run
 - reviewer run
 
+当前 runner 的目标是让 `mt` 真的调用模型，而不是只导出 prompt。`mt run exec <issue-id>` 会创建 AgentRun、读取 context pack、调用 OpenAI Responses API、把输出保存到 `runs/<issue-id>/`，并把摘要 append 到 issue。
+
+当前 runner 仍然是文本执行结果，不是本地工具执行器。也就是说，模型可以基于上下文给出实现方案、审查结论、测试建议或任务拆分，但它还不会自动调用本地编辑器、shell、patch 工具去直接修改业务仓库文件。
+
 ### 上下文控制
 
 CLI 不把完整聊天历史塞给 agent，而是生成 bounded context pack：
@@ -158,11 +162,15 @@ mt issue close <id>
 mt issue move <id> --status <status>
 mt epic create
 mt epic split <id>
+mt epic summary <id>
 mt context build <id>
 mt run create <id> --role coordinator
+mt run exec <id> --role developer
+mt run complete <run-id> --summary <text>
+mt run fail <run-id> --summary <text>
 mt work start <id>
 mt work resume <id>
-mt work checkpoint <id>
+mt work checkpoint <id> --verify
 ```
 
 ## 工具仓库与账本仓库
@@ -191,8 +199,10 @@ CLI 会拒绝把 `mini-team` 工具仓库本身当成账本根目录。
 - 不做向量数据库。
 - 不自动推主分支。
 - 不自动发布。
+- `mt run exec` 需要显式配置 `OPENAI_API_KEY`，默认模型可通过 `MINITEAM_MODEL` 调整。
 - `mt work checkpoint` 只有传入 `--message` 才提交。
 - `mt work checkpoint` 只有传入 `--push` 才推送。
+- `mt work checkpoint --verify` 才执行项目配置中的验证命令。
 - commit message 不允许包含 AI/Codex/generated/co-authored 等工具来源标记。
 - `work start` 和 `work checkpoint --push` 拒绝受保护分支。
 
@@ -204,6 +214,7 @@ CLI 会拒绝把 `mini-team` 工具仓库本身当成账本根目录。
 - 多用户权限系统
 - 实时在线 agent 编排
 - agent 间 RPC
+- 模型自动调用本地编辑/patch/shell 工具
 - 自动发布流水线
 - 企业级任务看板
 - 向量数据库检索
@@ -215,10 +226,8 @@ CLI 会拒绝把 `mini-team` 工具仓库本身当成账本根目录。
 可能的下一阶段：
 
 - `mt issue show`
-- `mt issue status --project`
-- `mt run complete` / `mt run fail`
-- `mt run prompt`
-- `mt run exec`
+- 模型输出到本地 patch 的安全审核与应用流程
+- 基于 Codex/Agents SDK 的工具调用 runner
 - Codex 子线程/agent runner 集成
 - GitHub Issues 双向同步
 - TUI 工作台

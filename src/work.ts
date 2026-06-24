@@ -1,8 +1,11 @@
 import { basename } from "node:path";
+import { join } from "node:path";
+import { readdir, readFile } from "node:fs/promises";
+import { spawn } from "node:child_process";
 import { findIssue, appendIssue, loadProject, saveIssue } from "./ledger.ts";
 import { currentBranch, currentCommit, gitStatus, requireGit } from "./git.ts";
 import { validateCommitMessage } from "./commit-policy.ts";
-import type { ProjectConfig } from "./models.ts";
+import type { AgentRun, ProjectConfig } from "./models.ts";
 import { nowIso } from "./utils/time.ts";
 
 function requireRepo(project?: ProjectConfig): string {
@@ -19,6 +22,82 @@ export function isProtectedBranch(branch: string, project?: ProjectConfig): bool
   const protectedBranches = new Set(["main", "master", "trunk"]);
   if (project?.default_base_branch) protectedBranches.add(project.default_base_branch);
   return protectedBranches.has(branch);
+}
+
+function runShell(cwd: string, command: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, { cwd, shell: true, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => stdout += String(chunk));
+    child.stderr.on("data", (chunk) => stderr += String(chunk));
+    child.on("close", (code) => {
+      const output = [stdout.trim(), stderr.trim()].filter(Boolean).join("\n");
+      if (code === 0) resolve(output || "ok");
+      else reject(new Error(`verification command failed (${code}): ${command}\n${output}`));
+    });
+  });
+}
+
+async function runVerification(repo: string, project?: ProjectConfig): Promise<string> {
+  const commands = Object.entries(project?.verify ?? {});
+  if (commands.length === 0) return "not configured";
+  const results: string[] = [];
+  for (const [name, command] of commands) {
+    const output = await runShell(repo, command);
+    results.push(`### ${name}
+\`\`\`
+${output}
+\`\`\``);
+  }
+  return results.join("\n\n");
+}
+
+async function listIssueRuns(root: string, issueId: string): Promise<AgentRun[]> {
+  const dir = join(root, "runs", issueId);
+  try {
+    const files = await readdir(dir);
+    const runs: AgentRun[] = [];
+    for (const file of files) {
+      if (!file.endsWith(".json")) continue;
+      const parsed = JSON.parse(await readFile(join(dir, file), "utf8")) as AgentRun;
+      runs.push(parsed);
+    }
+    return runs;
+  } catch (error) {
+    if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") return [];
+    throw error;
+  }
+}
+
+function normalizeRole(role: string): string {
+  return role.trim().toLowerCase();
+}
+
+function runPassesAcceptance(run: AgentRun, passPhrase: string): boolean {
+  return run.status === "completed" && (run.summary ?? "").toLowerCase().includes(passPhrase.toLowerCase());
+}
+
+async function requireAgentAcceptance(root: string, issueId: string, project?: ProjectConfig): Promise<void> {
+  if (!project?.require_acceptance_before_checkpoint) return;
+  const requiredRoles = project.required_acceptance_roles?.map(normalizeRole).filter(Boolean) ?? [];
+  if (requiredRoles.length === 0) return;
+
+  const passPhrase = project.acceptance_pass_phrase ?? "ACCEPTED";
+  const runs = await listIssueRuns(root, issueId);
+  const acceptedRoles = new Set(
+    runs
+      .filter((run) => runPassesAcceptance(run, passPhrase))
+      .map((run) => normalizeRole(run.role))
+  );
+  const missing = requiredRoles.filter((role) => !acceptedRoles.has(role));
+  if (missing.length > 0) {
+    throw new Error([
+      "Checkpoint requires accepted agent runs before committing or pushing.",
+      `Missing accepted roles: ${missing.join(", ")}`,
+      `Complete one run per role and include "${passPhrase}" in each run summary.`
+    ].join("\n"));
+  }
 }
 
 export async function workStart(root: string, issueId: string, options: { noSwitch?: boolean; allowDirty?: boolean } = {}): Promise<string> {
@@ -74,6 +153,7 @@ export async function workCheckpoint(root: string, issueId: string, options: {
   message?: string;
   files?: string[];
   push?: boolean;
+  verify?: boolean;
 } = {}): Promise<string> {
   const issue = await findIssue(root, issueId);
   const project = await loadProject(root, issue.frontmatter.project);
@@ -82,12 +162,23 @@ export async function workCheckpoint(root: string, issueId: string, options: {
   const statusBefore = await gitStatus(repo);
   let commit = "not created";
 
+  if (options.push && isProtectedBranch(branch, project)) {
+    throw new Error(`Refusing to push protected branch: ${branch}`);
+  }
+
+  if ((options.message || options.push) && project?.require_verification_before_commit && !options.verify) {
+    throw new Error("Project policy requires --verify before committing or pushing a checkpoint.");
+  }
+
+  if (options.message || options.push) {
+    await requireAgentAcceptance(root, issueId, project);
+  }
+
+  let verification = options.verify ? await runVerification(repo, project) : "not requested";
+
   if (options.message) {
     const errors = validateCommitMessage(options.message);
     if (errors.length) throw new Error(errors.join("\n"));
-    if (options.push && isProtectedBranch(branch, project)) {
-      throw new Error(`Refusing to push protected branch: ${branch}`);
-    }
     const files = options.files?.length ? options.files : statusBefore
       .split(/\r?\n/)
       .map((line) => line.slice(3).trim())
@@ -96,9 +187,10 @@ export async function workCheckpoint(root: string, issueId: string, options: {
     await requireGit(repo, ["add", "--", ...files]);
     await requireGit(repo, ["commit", "-m", options.message]);
     commit = await currentCommit(repo);
-    if (options.push) {
-      await requireGit(repo, ["push", "-u", "origin", branch]);
-    }
+  }
+
+  if (options.push) {
+    await requireGit(repo, ["push", "-u", project?.remote ?? "origin", branch]);
   }
 
   const statusAfter = await gitStatus(repo);
@@ -113,6 +205,10 @@ ${statusBefore || "clean"}
 - Current status:
 \`\`\`
 ${statusAfter || "clean"}
+\`\`\`
+- Verification:
+\`\`\`
+${verification}
 \`\`\``);
   return `Checkpoint recorded for ${issueId} on ${basename(repo)}:${branch} (${commit}).`;
 }

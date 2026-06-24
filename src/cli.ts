@@ -2,9 +2,9 @@
 import { parseArgs, stringFlag, boolFlag, listFlag } from "./utils/args.ts";
 import { assertLedgerRootIsNotToolRepository, ledgerRoot } from "./paths.ts";
 import { initLedger } from "./init.ts";
-import { appendIssue, createChildrenFromEpic, createIssue, listIssues, moveIssue } from "./ledger.ts";
+import { appendIssue, createChildrenFromEpic, createIssue, listIssues, moveIssue, summarizeEpic } from "./ledger.ts";
 import { buildContextPack } from "./context.ts";
-import { createRun } from "./run.ts";
+import { createRun, executeRun, finishRun } from "./run.ts";
 import { syncLedger } from "./sync.ts";
 import { workCheckpoint, workResume, workStart } from "./work.ts";
 import type { IssueStatus, IssueType } from "./models.ts";
@@ -17,18 +17,22 @@ Usage:
   mt home
   mt init [--home <ledger-repo>]
   mt sync
-  mt issue create --title <title> [--project facos-apis]
+  mt issue create --title <title> [--project example-project]
   mt issue append <id> --message <text>
-  mt issue status [--status open]
+  mt issue status [--status open] [--project example-project]
   mt issue close <id>
   mt issue move <id> --status <open|in-progress|blocked|review|closed>
-  mt epic create --title <title> [--project facos-apis]
+  mt epic create --title <title> [--project example-project]
   mt epic split <id> --items "Task A;Task B"
+  mt epic summary <id>
   mt context build <id> [--max-chars 60000]
   mt run create <id> --role coordinator
+  mt run exec <id> [--role developer] [--model gpt-5.5]
+  mt run complete <run-id> --summary <text>
+  mt run fail <run-id> --summary <text>
   mt work start <id> [--no-switch] [--allow-dirty]
   mt work resume <id>
-  mt work checkpoint <id> [--message "feat(scope): summary"] [--files a,b] [--push]
+  mt work checkpoint <id> [--message "feat(scope): summary"] [--files a,b] [--verify] [--push]
 `;
 }
 
@@ -112,7 +116,10 @@ async function main(argv: string[]): Promise<void> {
     }
 
     if (action === "status") {
-      const records = await listIssues(root, stringFlag(parsed.flags, "status"));
+      const records = await listIssues(root, {
+        status: stringFlag(parsed.flags, "status"),
+        project: stringFlag(parsed.flags, "project")
+      });
       for (const issue of records) {
         console.log(`${issue.frontmatter.id}\t${issue.frontmatter.status}\t${issue.frontmatter.project ?? "-"}\t${issue.frontmatter.title}`);
       }
@@ -161,6 +168,12 @@ async function main(argv: string[]): Promise<void> {
       console.log(children.map((child) => `${child.frontmatter.id}\t${child.frontmatter.title}`).join("\n"));
       return;
     }
+
+    if (action === "summary") {
+      const id = requireArg(parsed.positional[0], "epic id");
+      console.log(await summarizeEpic(root, id));
+      return;
+    }
   }
 
   if (domain === "context" && action === "build") {
@@ -175,6 +188,25 @@ async function main(argv: string[]): Promise<void> {
     const role = stringFlag(parsed.flags, "role") ?? "coordinator";
     const run = await createRun(root, id, role);
     console.log(`${run.run_id}\t${run.status}\t${run.context_pack}`);
+    return;
+  }
+
+  if (domain === "run" && action === "exec") {
+    const id = requireArg(parsed.positional[0], "issue id");
+    console.log(await executeRun(root, id, {
+      role: stringFlag(parsed.flags, "role"),
+      model: stringFlag(parsed.flags, "model"),
+      instructions: stringFlag(parsed.flags, "instructions")
+    }));
+    return;
+  }
+
+  if (domain === "run" && (action === "complete" || action === "fail" || action === "block")) {
+    const runId = requireArg(parsed.positional[0], "run id");
+    const summary = requireArg(stringFlag(parsed.flags, "summary") ?? parsed.positional.slice(1).join(" "), "--summary");
+    const status = action === "complete" ? "completed" : action === "fail" ? "failed" : "blocked";
+    const run = await finishRun(root, runId, status, summary);
+    console.log(`${run.run_id}\t${run.status}`);
     return;
   }
 
@@ -199,7 +231,8 @@ async function main(argv: string[]): Promise<void> {
       console.log(await workCheckpoint(root, id, {
         message: stringFlag(parsed.flags, "message"),
         files: listFlag(parsed.flags, "files"),
-        push: boolFlag(parsed.flags, "push")
+        push: boolFlag(parsed.flags, "push"),
+        verify: boolFlag(parsed.flags, "verify")
       }));
       return;
     }

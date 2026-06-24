@@ -1,14 +1,29 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { initLedger } from "../src/init.ts";
-import { appendIssue, createChildrenFromEpic, createIssue, findIssue, listIssues, moveIssue } from "../src/ledger.ts";
+import { appendIssue, createChildrenFromEpic, createIssue, findIssue, listIssues, moveIssue, summarizeEpic } from "../src/ledger.ts";
 import { buildContextPack } from "../src/context.ts";
-import { createRun } from "../src/run.ts";
+import { createRun, executeRun, finishRun } from "../src/run.ts";
 import { validateCommitMessage } from "../src/commit-policy.ts";
-import { isProtectedBranch } from "../src/work.ts";
+import { isProtectedBranch, workCheckpoint } from "../src/work.ts";
+
+function git(cwd: string, args: string[]): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = spawn("git", args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => stdout += String(chunk));
+    child.stderr.on("data", (chunk) => stderr += String(chunk));
+    child.on("close", (code) => {
+      if (code === 0) resolve(stdout.trim());
+      else reject(new Error(`git ${args.join(" ")} failed:\n${stderr || stdout}`));
+    });
+  });
+}
 
 async function tempRoot(): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "miniteam-test-"));
@@ -16,10 +31,28 @@ async function tempRoot(): Promise<string> {
   return root;
 }
 
+async function initGitRepo(repo: string, branch: string): Promise<void> {
+  await git(repo, ["init"]);
+  await git(repo, ["config", "user.email", "test@example.com"]);
+  await git(repo, ["config", "user.name", "Test User"]);
+  await writeFile(join(repo, "README.md"), "hello\n");
+  await git(repo, ["add", "README.md"]);
+  await git(repo, ["commit", "-m", "chore(repo): initial commit"]);
+  await git(repo, ["branch", "-M", branch]);
+}
+
+async function configureProject(root: string, repo: string, remote = "origin", defaultBaseBranch = "main"): Promise<void> {
+  await writeFile(join(root, "projects", "example-project.yml"), `key: example-project
+repo: ${repo}
+remote: ${remote}
+default_base_branch: ${defaultBaseBranch}
+`);
+}
+
 test("issue lifecycle supports create append move close", async () => {
   const root = await tempRoot();
   try {
-    const issue = await createIssue(root, { title: "Fix inventory validation", project: "facos-apis", type: "bug" });
+    const issue = await createIssue(root, { title: "Fix inventory validation", project: "example-project", type: "bug" });
     assert.match(issue.frontmatter.id, /^ISSUE-/);
 
     await appendIssue(root, issue.frontmatter.id, "Confirmed reproduction steps.");
@@ -29,7 +62,7 @@ test("issue lifecycle supports create append move close", async () => {
     const moved = await moveIssue(root, issue.frontmatter.id, "review");
     assert.equal(moved.frontmatter.status, "review");
 
-    const listed = await listIssues(root, "review");
+    const listed = await listIssues(root, { status: "review" });
     assert.equal(listed.length, 1);
 
     const closed = await moveIssue(root, issue.frontmatter.id, "closed");
@@ -39,13 +72,29 @@ test("issue lifecycle supports create append move close", async () => {
   }
 });
 
+test("issue status can filter by project", async () => {
+  const root = await tempRoot();
+  try {
+    await createIssue(root, { title: "Build example flow", project: "example-project" });
+    await createIssue(root, { title: "Build website flow", project: "personal-site" });
+
+    const listed = await listIssues(root, { project: "example-project" });
+    assert.equal(listed.length, 1);
+    assert.equal(listed[0].frontmatter.project, "example-project");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("epic split creates child issues", async () => {
   const root = await tempRoot();
   try {
-    const epic = await createIssue(root, { title: "Production progress overhaul", project: "facos-apis", type: "epic" });
+    const epic = await createIssue(root, { title: "Project workflow overhaul", project: "example-project", type: "epic" });
     const children = await createChildrenFromEpic(root, epic.frontmatter.id, ["Add schema", "Add service"]);
     assert.equal(children.length, 2);
     assert.equal(children[0].frontmatter.parent, epic.frontmatter.id);
+    const summary = await summarizeEpic(root, epic.frontmatter.id);
+    assert.match(summary, /open: 2/);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -54,13 +103,64 @@ test("epic split creates child issues", async () => {
 test("context pack and run records are persisted", async () => {
   const root = await tempRoot();
   try {
-    const issue = await createIssue(root, { title: "Build bounded context", project: "facos-apis" });
+    const issue = await createIssue(root, { title: "Build bounded context", project: "example-project" });
     const contextPath = await buildContextPack(root, issue.frontmatter.id, 12_000);
     assert.match(contextPath, /^contexts\//);
 
     const run = await createRun(root, issue.frontmatter.id, "coordinator");
     assert.equal(run.role, "coordinator");
     assert.match(run.context_pack ?? "", /^contexts\//);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("run lifecycle supports model execution and completion", async () => {
+  const root = await tempRoot();
+  const previousKey = process.env.OPENAI_API_KEY;
+  const previousFetch = globalThis.fetch;
+  const requests: unknown[] = [];
+  try {
+    process.env.OPENAI_API_KEY = "test-key";
+    globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      requests.push(JSON.parse(String(init?.body)));
+      return new Response(JSON.stringify({ output_text: "Implementation result from model." }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" }
+      });
+    }) as typeof fetch;
+    const issue = await createIssue(root, { title: "Execute model run", project: "example-project" });
+
+    const result = await executeRun(root, issue.frontmatter.id, { role: "developer", model: "test-model" });
+
+    assert.match(result, /completed with test-model/);
+    assert.equal(requests.length, 1);
+    const runsDir = join(root, "runs", issue.frontmatter.id);
+    const files = await import("node:fs/promises").then((fs) => fs.readdir(runsDir));
+    assert.ok(files.some((file) => file.endsWith("-output.md")));
+    const refreshed = await findIssue(root, issue.frontmatter.id);
+    assert.match(refreshed.body, /completed by model `test-model`/);
+  } finally {
+    if (previousKey === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = previousKey;
+    globalThis.fetch = previousFetch;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("run completion updates status and appends issue progress", async () => {
+  const root = await tempRoot();
+  try {
+    const issue = await createIssue(root, { title: "Complete run", project: "example-project" });
+    const run = await createRun(root, issue.frontmatter.id, "reviewer");
+
+    const completed = await finishRun(root, run.run_id, "completed", "Review passed.");
+
+    assert.equal(completed.status, "completed");
+    const runFile = JSON.parse(await readFile(join(root, "runs", issue.frontmatter.id, `${run.run_id}.json`), "utf8"));
+    assert.equal(runFile.status, "completed");
+    const refreshed = await findIssue(root, issue.frontmatter.id);
+    assert.match(refreshed.body, /Review passed/);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -78,6 +178,122 @@ test("protected branch policy covers main branches and project base branch", () 
   assert.equal(isProtectedBranch("main"), true);
   assert.equal(isProtectedBranch("master"), true);
   assert.equal(isProtectedBranch("trunk"), true);
-  assert.equal(isProtectedBranch("featx/new-workflow", { key: "facos-apis", default_base_branch: "featx/new-workflow" }), true);
-  assert.equal(isProtectedBranch("work/issue-1", { key: "facos-apis", default_base_branch: "featx/new-workflow" }), false);
+  assert.equal(isProtectedBranch("release/main", { key: "example-project", default_base_branch: "release/main" }), true);
+  assert.equal(isProtectedBranch("work/issue-1", { key: "example-project", default_base_branch: "release/main" }), false);
+});
+
+test("work checkpoint push pushes current branch without creating a commit", async () => {
+  const root = await tempRoot();
+  const repo = await mkdtemp(join(tmpdir(), "miniteam-repo-"));
+  const remote = await mkdtemp(join(tmpdir(), "miniteam-remote-"));
+  try {
+    await git(remote, ["init", "--bare"]);
+    await initGitRepo(repo, "work/issue-1");
+    await git(repo, ["remote", "add", "upstream", remote]);
+    await configureProject(root, repo, "upstream");
+    const issue = await createIssue(root, { title: "Push checkpoint", project: "example-project" });
+    const localCommit = await git(repo, ["rev-parse", "--short", "HEAD"]);
+
+    await workCheckpoint(root, issue.frontmatter.id, { push: true });
+
+    assert.equal(await git(repo, ["rev-parse", "--short", "HEAD"]), localCommit);
+    const remoteCommit = await git(remote, ["rev-parse", "--short", "work/issue-1"]);
+    assert.equal(remoteCommit, localCommit);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(repo, { recursive: true, force: true });
+    await rm(remote, { recursive: true, force: true });
+  }
+});
+
+test("work checkpoint push rejects protected branches without a commit message", async () => {
+  const root = await tempRoot();
+  const repo = await mkdtemp(join(tmpdir(), "miniteam-repo-"));
+  const remote = await mkdtemp(join(tmpdir(), "miniteam-remote-"));
+  try {
+    await git(remote, ["init", "--bare"]);
+    await initGitRepo(repo, "main");
+    await git(repo, ["remote", "add", "origin", remote]);
+    await configureProject(root, repo);
+    const issue = await createIssue(root, { title: "Reject protected push", project: "example-project" });
+
+    await assert.rejects(
+      workCheckpoint(root, issue.frontmatter.id, { push: true }),
+      /Refusing to push protected branch: main/
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(repo, { recursive: true, force: true });
+    await rm(remote, { recursive: true, force: true });
+  }
+});
+
+test("work checkpoint verify runs project verification commands", async () => {
+  const root = await tempRoot();
+  const repo = await mkdtemp(join(tmpdir(), "miniteam-repo-"));
+  try {
+    await initGitRepo(repo, "work/issue-verify");
+    await configureProject(root, repo);
+    await writeFile(join(root, "projects", "example-project.yml"), `key: example-project
+repo: ${repo}
+default_base_branch: main
+verify:
+  smoke: node --version
+`);
+    const issue = await createIssue(root, { title: "Verify checkpoint", project: "example-project" });
+
+    await workCheckpoint(root, issue.frontmatter.id, { verify: true });
+
+    const refreshed = await findIssue(root, issue.frontmatter.id);
+    assert.match(refreshed.body, /Verification/);
+    assert.match(refreshed.body, /smoke/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(repo, { recursive: true, force: true });
+  }
+});
+
+test("work checkpoint requires verification and accepted agent roles before commit", async () => {
+  const root = await tempRoot();
+  const repo = await mkdtemp(join(tmpdir(), "miniteam-repo-"));
+  try {
+    await initGitRepo(repo, "work/issue-gate");
+    await writeFile(join(root, "projects", "example-project.yml"), `key: example-project
+repo: ${repo}
+default_base_branch: main
+verify:
+  smoke: node --version
+required_acceptance_roles:
+  - product
+  - developer
+  - tester
+acceptance_pass_phrase: ACCEPTED
+require_acceptance_before_checkpoint: true
+require_verification_before_commit: true
+`);
+    const issue = await createIssue(root, { title: "Gate checkpoint", project: "example-project" });
+    await writeFile(join(repo, "feature.txt"), "ready\n");
+
+    await assert.rejects(
+      workCheckpoint(root, issue.frontmatter.id, { message: "feat(gate): add feature" }),
+      /requires --verify/
+    );
+
+    await assert.rejects(
+      workCheckpoint(root, issue.frontmatter.id, { message: "feat(gate): add feature", verify: true }),
+      /Missing accepted roles: product, developer, tester/
+    );
+
+    for (const role of ["product", "developer", "tester"]) {
+      const run = await createRun(root, issue.frontmatter.id, role);
+      await finishRun(root, run.run_id, "completed", `ACCEPTED ${role}: passed.`);
+    }
+
+    await workCheckpoint(root, issue.frontmatter.id, { message: "feat(gate): add feature", verify: true });
+
+    assert.equal(await git(repo, ["log", "-1", "--pretty=%s"]), "feat(gate): add feature");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(repo, { recursive: true, force: true });
+  }
 });

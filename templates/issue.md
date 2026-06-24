@@ -3,7 +3,7 @@ id: ISSUE-YYYYMMDD-HHMMSS
 title: Example issue
 status: open
 type: task
-project: facos-apis
+project: example-project
 priority: normal
 created_at: 2026-06-24T00:00:00.000Z
 updated_at: 2026-06-24T00:00:00.000Z
