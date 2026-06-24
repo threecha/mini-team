@@ -1,24 +1,183 @@
-# miniteam Technical Design
+# miniteam 技术方案
 
-## Architecture
+## 架构原则
 
-The CLI is a Node.js 26 TypeScript application with no external runtime dependencies. Node's built-in TypeScript type stripping runs the `.ts` entrypoint directly.
+`miniteam` 第一版采用本地 CLI + Git 账本架构。
 
-This repository is the tool repository. Runtime ledger files are stored in a separate ledger repository selected by `--home`, `MINITEAM_HOME`, a parent `.miniteam.yml`, or the default `~/.miniteam-ledger`.
+核心判断：
 
-Long-lived runtime state is persisted as files in the ledger repository:
+- Git 已经提供了同步、历史、冲突、审计和离线能力。
+- 个人研发团队场景不需要第一版就引入 RPC、daemon、队列或数据库。
+- agent 的长期状态不应放在进程内存或聊天历史里，而应落到账本和 checkpoint。
+- 代码交付仍然走目标项目自己的 Git 分支和 commit。
 
-- `issues/`: Markdown issues with YAML frontmatter.
-- `projects/`: YAML project adapters.
-- `contexts/`: generated bounded context packs.
-- `runs/`: JSON AgentRun records.
-- `agents/`: shared team rules.
+## 技术栈
 
-The CLI source repository should not contain live `issues/`, `runs/`, `contexts/`, or project ledger files.
+当前实现：
 
-## AgentRun Lifecycle
+- Node.js 26
+- TypeScript 源码
+- 无外部 npm runtime 依赖
+- Node 内置 TypeScript type stripping 直接运行 `.ts`
+- Node test runner 做最小测试
 
-Agent runs are short-lived:
+选择 Node/TypeScript 的原因：
+
+- CLI、文件和 Git 操作生态成熟。
+- 跨平台安装简单。
+- 后续可扩展 TUI/Web 管理台。
+- 比第一版用 Scala 更适合作为个人工作流工具。
+
+## 仓库模型
+
+### 工具仓库
+
+工具仓库是 `threecha/mini-team`，只保存：
+
+```text
+src/
+tests/
+docs/
+templates/
+README.md
+package.json
+```
+
+工具仓库不应保存实时账本目录，例如：
+
+```text
+issues/
+runs/
+contexts/
+projects/
+agents/
+.miniteam.yml
+```
+
+CLI 通过代码检测并拒绝把工具仓库作为 ledger root。
+
+### 账本仓库
+
+账本仓库独立存在，可以是：
+
+```text
+~/.miniteam-ledger
+~/Documents/miniteam-ledger
+git@github.com:threecha/miniteam-ledger.git
+```
+
+账本目录结构：
+
+```text
+issues/
+  epics/
+  open/
+  in-progress/
+  blocked/
+  review/
+  closed/
+projects/
+runs/
+contexts/
+agents/
+templates/
+.miniteam.yml
+```
+
+## Ledger Root 解析
+
+账本根目录解析顺序：
+
+1. CLI 显式参数 `--home <path>`
+2. 环境变量 `MINITEAM_HOME`
+3. 从当前目录向上查找最近的 `.miniteam.yml`
+4. 默认 `~/.miniteam-ledger`
+
+如果解析结果看起来是 `mini-team` 工具仓库，则拒绝执行账本命令。
+
+## 数据模型
+
+### Issue
+
+Issue 是 Markdown + YAML frontmatter。
+
+关键字段：
+
+```yaml
+id: ISSUE-20260624-213000
+title: Example task
+status: open
+type: task
+project: facos-apis
+repo: /path/to/project
+branch: work/issue-xxx
+priority: normal
+created_at: 2026-06-24T00:00:00.000Z
+updated_at: 2026-06-24T00:00:00.000Z
+parent: EPIC-xxx
+children:
+```
+
+正文区块：
+
+- Goal
+- Acceptance Criteria
+- Context
+- Questions
+- Progress Log
+- Delivery
+- Verification
+- Risks
+
+### ProjectConfig
+
+项目配置放在 `projects/<key>.yml`。
+
+示例：
+
+```yaml
+key: facos-apis
+name: FacOS APIs
+repo: /Users/admin/workInLJ/IdeaProjects/facos-apis
+remote: origin
+branch_prefix: work/
+default_base_branch: featx/new-workflow
+read_first:
+  - AGENTS.md
+  - .agents/spec/repo-architecture.md
+verify:
+  compile: sbt --client "facosAgg/Test/compile"
+commit_style: conventional
+forbidden_commit_terms:
+  - AI
+  - Codex
+```
+
+### AgentRun
+
+AgentRun 是一次短生命周期执行记录，存放在 `runs/<issue-id>/`。
+
+关键字段：
+
+```json
+{
+  "run_id": "run-20260624-213000",
+  "issue_id": "ISSUE-xxx",
+  "role": "coordinator",
+  "status": "created",
+  "machine": "host",
+  "project": "facos-apis",
+  "context_pack": "contexts/ISSUE-xxx/context-xxx.md",
+  "input_refs": [],
+  "output_refs": [],
+  "started_at": "...",
+  "ended_at": "..."
+}
+```
+
+## AgentRun 生命周期
+
+标准状态：
 
 ```text
 created
@@ -30,30 +189,190 @@ created
 -> completed / blocked / failed / cancelled / expired
 ```
 
-The CLI does not host the model. It prepares inputs, records lifecycle state, and persists outputs. Codex or another runner performs the actual reasoning and implementation.
+当前 CLI 负责：
 
-## Context Strategy
+- 创建 AgentRun 记录
+- 生成 context pack
+- 获取 issue lease
+- 持久化 run JSON
 
-`mt context build <id>` writes a context pack containing:
+当前 CLI 不负责：
 
-- Current issue frontmatter and body.
-- Recent progress log.
-- Target project snapshot.
-- Configured project rules from `read_first`.
-- Output contract for the next agent run.
+- 直接调用模型
+- 维持 agent daemon
+- agent 间 RPC 通信
 
-The pack has a character budget and trims content before it becomes a long-history dump.
+## 上下文策略
 
-## Cross-computer Strategy
+`mt context build <id>` 生成 bounded context pack。
 
-- `mt sync` runs `git pull --rebase` and `git push` in the ledger repo.
-- Business code remains in its own repository and branch.
-- `mt work resume <id>` tells the user which repo, branch, and commands to use.
-- `mt work checkpoint <id>` records status and can commit/push when explicitly requested.
+包含：
 
-## Safety Controls
+- 当前 issue frontmatter 和正文
+- 最近 progress log
+- 项目 repo 快照
+- 当前分支和 commit
+- git status
+- `read_first` 文件摘要
+- 输出契约
 
-- Commit requires `--message`.
-- Push requires `--push`.
-- Commit message validation rejects AI/tool attribution and vague non-conventional subjects.
-- `mt work start` refuses dirty target repos unless `--allow-dirty` is provided.
+控制策略：
+
+- context pack 有字符预算。
+- 超出预算会截断。
+- 不自动塞入完整历史聊天。
+- 不自动塞入所有旧 issue。
+- 代码通过文件引用和按需读取进入上下文。
+
+## Work 命令
+
+### `mt work start`
+
+职责：
+
+- 读取 issue 和 project config。
+- 计算任务分支。
+- 检查目标 repo 是否 dirty。
+- 必要时创建或切换任务分支。
+- 把分支写回 issue。
+- 记录 progress log。
+
+安全约束：
+
+- 默认拒绝 dirty repo。
+- `--allow-dirty` 才允许继续。
+- 拒绝在受保护分支上开始工作。
+
+### `mt work resume`
+
+职责：
+
+- 输出 repo、branch、建议命令。
+- 输出本地当前分支、commit、git status。
+- 帮助换电脑后恢复现场。
+
+### `mt work checkpoint`
+
+职责：
+
+- 记录当前 repo、branch、status。
+- 传入 `--message` 时提交代码。
+- 传入 `--push` 时推送当前任务分支。
+
+安全约束：
+
+- 没有 `--message` 不创建 commit。
+- 没有 `--push` 不推送。
+- commit message 必须符合约定。
+- push 时拒绝受保护分支。
+
+## Git 策略
+
+账本仓库：
+
+- `mt sync` 执行 `git pull --rebase` 和 `git push`。
+- 账本默认使用单一主分支。
+- 多项目通过 issue 的 `project` 字段区分，不通过账本分支区分。
+
+业务仓库：
+
+- 每个业务项目使用自己的任务分支。
+- AI/agent 可以提交任务分支。
+- 不自动推主分支。
+- 不自动发布。
+
+## 受保护分支
+
+受保护分支包括：
+
+- `main`
+- `master`
+- `trunk`
+- project config 中的 `default_base_branch`
+
+`work start` 和 `work checkpoint --push` 会拒绝这些分支。
+
+## Commit Message 策略
+
+默认使用轻量 Conventional Commit：
+
+```text
+feat(scope): summary
+fix(scope): summary
+refactor(scope): summary
+test(scope): summary
+chore(scope): summary
+docs(scope): summary
+```
+
+禁止包含明显工具来源标记：
+
+- AI
+- Codex
+- generated by
+- co-authored-by
+- ChatGPT
+- OpenAI
+- Claude
+- Cursor
+- Copilot
+
+实现上使用词边界匹配，避免误杀 `repair` 这类正常单词。
+
+## Lease 机制
+
+Issue frontmatter 支持 lease 字段：
+
+```yaml
+lease_holder: hostname
+lease_run_id: run-xxx
+lease_expires_at: 2026-06-24T00:00:00.000Z
+```
+
+用途：
+
+- 防止两个电脑同时处理同一个 issue。
+- lease 过期后允许接管。
+- AgentRun 创建时会获取 lease。
+
+## 测试策略
+
+当前测试覆盖：
+
+- issue create/append/move/close
+- epic split
+- context pack
+- AgentRun 创建
+- commit message policy
+- protected branch policy
+- ledger root 解析
+- tool repo 拒绝作为账本 root
+
+命令：
+
+```bash
+npm run check
+npm test
+```
+
+## 当前限制
+
+- `mt run create` 只创建 run 记录，不调用真实模型。
+- 还没有 `mt run complete` / `mt run fail`。
+- 还没有 `mt run prompt`。
+- 还没有 GitHub Issues 双向同步。
+- YAML parser 是轻量实现，不是完整 YAML 解析器。
+- `mt sync` 依赖账本仓库自身的 Git remote 和本机认证。
+
+## 下一步技术任务
+
+建议优先级：
+
+1. `mt issue show <id>`
+2. `mt issue status --project <project>`
+3. `mt run complete` / `mt run fail`
+4. `mt run prompt <id> --role <role>`
+5. `mt work checkpoint` 自动写 verification 结果
+6. ledger repository bootstrap 文档和命令
+7. GitHub Issues 同步适配层
+8. Codex runner / subagent runner 集成
