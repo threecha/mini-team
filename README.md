@@ -15,6 +15,7 @@ mt context build ISSUE-20260624-213000
 mt run create ISSUE-20260624-213000 --role coordinator
 OPENAI_API_KEY=... mt run exec ISSUE-20260624-213000 --role developer
 mt work resume ISSUE-20260624-213000
+mt work deliver ISSUE-20260624-213000 --business-accepted --verify --push --status closed
 ```
 
 ## Core Workflow
@@ -25,7 +26,7 @@ mt work resume ISSUE-20260624-213000
 4. Build a context pack for the current minimal verifiable task.
 5. Start short-lived agent runs, optionally execute a model run with `mt run exec`, and append checkpoints.
 6. Commit work in the target project branch when a minimal task is done.
-7. After product, developer, tester, and business acceptance pass, start the main-branch merge flow for the target project.
+7. After product, developer, tester, and business acceptance pass, run `mt work deliver` to merge the accepted branch into the target base branch.
 8. After the accepted change is merged, push the updated target branch to its remote and record the remote state in the issue.
 9. Sync the ledger through GitHub so another computer can resume.
 
@@ -40,6 +41,7 @@ mt work resume ISSUE-20260624-213000
 - Commit messages are rejected if they contain AI/tool attribution.
 - Main branches are pushed only as an explicit post-merge delivery step after acceptance, never as an implicit side effect.
 - Business acceptance starts the merge flow, but it does not bypass protected-branch, verification, or explicit push rules.
+- `mt work deliver` requires `--business-accepted` and preserves the verification and agent acceptance gates before merging.
 
 ## Ledger Location
 

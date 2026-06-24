@@ -125,7 +125,7 @@ mt work resume ISSUE-xxx
 - 交付 commit、验证结果、剩余风险已经写回 issue。
 - 用户明确确认业务验收通过。
 
-进入合入流程后，可以根据项目策略选择本地 fast-forward merge、pull request、或其他显式审核流程。合入完成后，应把更新后的目标分支推送到远端，并把远端分支、commit 或 PR 状态写回 issue。无论采用哪种方式，都不能绕过受保护分支、安全默认值、验证记录或用户确认。
+进入合入流程后，可以根据项目策略选择本地 fast-forward merge、pull request、或其他显式审核流程。第一版通过 `mt work deliver` 支持本地 fast-forward merge、可选 push、issue 记录和状态收口。合入完成后，应把更新后的目标分支推送到远端，并把远端分支、commit 或 PR 状态写回 issue。无论采用哪种方式，都不能绕过受保护分支、安全默认值、验证记录或用户确认。
 
 ### AgentRun 生命周期
 
@@ -185,6 +185,7 @@ mt run fail <run-id> --summary <text>
 mt work start <id>
 mt work resume <id>
 mt work checkpoint <id> --verify
+mt work deliver <id> --business-accepted --verify --push --status closed
 ```
 
 ## 工具仓库与账本仓库

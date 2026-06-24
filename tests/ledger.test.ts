@@ -9,7 +9,7 @@ import { appendIssue, createChildrenFromEpic, createIssue, findIssue, listIssues
 import { buildContextPack } from "../src/context.ts";
 import { createRun, executeRun, finishRun } from "../src/run.ts";
 import { validateCommitMessage } from "../src/commit-policy.ts";
-import { isProtectedBranch, workCheckpoint } from "../src/work.ts";
+import { isProtectedBranch, workCheckpoint, workDeliver } from "../src/work.ts";
 
 function git(cwd: string, args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -295,5 +295,75 @@ require_verification_before_commit: true
   } finally {
     await rm(root, { recursive: true, force: true });
     await rm(repo, { recursive: true, force: true });
+  }
+});
+
+test("work deliver merges accepted branch, pushes base, and updates issue", async () => {
+  const root = await tempRoot();
+  const repo = await mkdtemp(join(tmpdir(), "miniteam-repo-"));
+  const remote = await mkdtemp(join(tmpdir(), "miniteam-remote-"));
+  try {
+    await git(remote, ["init", "--bare"]);
+    await initGitRepo(repo, "main");
+    await git(repo, ["remote", "add", "origin", remote]);
+    await git(repo, ["push", "-u", "origin", "main"]);
+    await writeFile(join(root, "projects", "example-project.yml"), `key: example-project
+repo: ${repo}
+remote: origin
+default_base_branch: main
+verify:
+  smoke: node --version
+required_acceptance_roles:
+  - product
+  - developer
+  - tester
+acceptance_pass_phrase: ACCEPTED
+require_acceptance_before_checkpoint: true
+require_verification_before_commit: true
+`);
+    const issue = await createIssue(root, {
+      title: "Deliver accepted work",
+      project: "example-project",
+      branch: "work/issue-deliver"
+    });
+    await git(repo, ["switch", "-c", "work/issue-deliver"]);
+    await writeFile(join(repo, "feature.txt"), "ready\n");
+    await git(repo, ["add", "feature.txt"]);
+    await git(repo, ["commit", "-m", "feat(deliver): add feature"]);
+    const featureCommit = await git(repo, ["rev-parse", "--short", "HEAD"]);
+
+    await assert.rejects(
+      workDeliver(root, issue.frontmatter.id, { verify: true, push: true }),
+      /requires --business-accepted/
+    );
+
+    await assert.rejects(
+      workDeliver(root, issue.frontmatter.id, { businessAccepted: true, verify: true, push: true }),
+      /Missing accepted roles: product, developer, tester/
+    );
+
+    for (const role of ["product", "developer", "tester"]) {
+      const run = await createRun(root, issue.frontmatter.id, role);
+      await finishRun(root, run.run_id, "completed", `ACCEPTED ${role}: passed.`);
+    }
+
+    const result = await workDeliver(root, issue.frontmatter.id, {
+      businessAccepted: true,
+      verify: true,
+      push: true,
+      status: "closed"
+    });
+
+    assert.match(result, /Delivered/);
+    assert.equal(await git(repo, ["branch", "--show-current"]), "main");
+    assert.equal(await git(remote, ["rev-parse", "--short", "main"]), featureCommit);
+    const refreshed = await findIssue(root, issue.frontmatter.id);
+    assert.equal(refreshed.frontmatter.status, "closed");
+    assert.match(refreshed.body, /Delivery closure/);
+    assert.match(refreshed.body, /Remote push: `origin\/main`/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(repo, { recursive: true, force: true });
+    await rm(remote, { recursive: true, force: true });
   }
 });

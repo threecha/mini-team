@@ -2,10 +2,10 @@ import { basename } from "node:path";
 import { join } from "node:path";
 import { readdir, readFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
-import { findIssue, appendIssue, loadProject, saveIssue } from "./ledger.ts";
+import { findIssue, appendIssue, loadProject, moveIssue, saveIssue } from "./ledger.ts";
 import { currentBranch, currentCommit, gitStatus, requireGit } from "./git.ts";
 import { validateCommitMessage } from "./commit-policy.ts";
-import type { AgentRun, ProjectConfig } from "./models.ts";
+import type { AgentRun, IssueStatus, ProjectConfig } from "./models.ts";
 import { nowIso } from "./utils/time.ts";
 
 function requireRepo(project?: ProjectConfig): string {
@@ -98,6 +98,16 @@ async function requireAgentAcceptance(root: string, issueId: string, project?: P
       `Complete one run per role and include "${passPhrase}" in each run summary.`
     ].join("\n"));
   }
+}
+
+function defaultBaseBranch(project?: ProjectConfig): string {
+  return project?.default_base_branch ?? "main";
+}
+
+function validateDeliveryStatus(status?: string): IssueStatus | undefined {
+  if (!status) return undefined;
+  if (status === "review" || status === "closed") return status;
+  throw new Error("Delivery status must be review or closed.");
 }
 
 export async function workStart(root: string, issueId: string, options: { noSwitch?: boolean; allowDirty?: boolean } = {}): Promise<string> {
@@ -212,3 +222,81 @@ ${verification}
 \`\`\``);
   return `Checkpoint recorded for ${issueId} on ${basename(repo)}:${branch} (${commit}).`;
 }
+
+export async function workDeliver(root: string, issueId: string, options: {
+  businessAccepted?: boolean;
+  base?: string;
+  push?: boolean;
+  verify?: boolean;
+  status?: IssueStatus;
+} = {}): Promise<string> {
+  if (!options.businessAccepted) {
+    throw new Error("Delivery requires --business-accepted to confirm business acceptance.");
+  }
+
+  const issue = await findIssue(root, issueId);
+  const project = await loadProject(root, issue.frontmatter.project);
+  const repo = requireRepo(project);
+  const sourceBranch = issue.frontmatter.branch ?? branchFor(issueId, project);
+  const baseBranch = options.base ?? defaultBaseBranch(project);
+  const remote = project?.remote ?? "origin";
+
+  if (sourceBranch === baseBranch) {
+    throw new Error(`Source branch and base branch are both ${baseBranch}; nothing to deliver.`);
+  }
+  if (isProtectedBranch(sourceBranch, project)) {
+    throw new Error(`Refusing to deliver from protected source branch: ${sourceBranch}`);
+  }
+  if (project?.require_verification_before_commit && !options.verify) {
+    throw new Error("Project policy requires --verify before delivery.");
+  }
+
+  await requireAgentAcceptance(root, issueId, project);
+
+  const statusBefore = await gitStatus(repo);
+  if (statusBefore.trim()) {
+    throw new Error(`Target repo has local changes. Deliver from a clean worktree.\n${statusBefore}`);
+  }
+
+  await requireGit(repo, ["switch", sourceBranch]);
+  const sourceCommit = await currentCommit(repo);
+  const verification = options.verify ? await runVerification(repo, project) : "not requested";
+  const statusAfterVerify = await gitStatus(repo);
+  if (statusAfterVerify.trim()) {
+    throw new Error(`Verification left local changes. Commit or discard them before delivery.\n${statusAfterVerify}`);
+  }
+
+  await requireGit(repo, ["switch", baseBranch]);
+  await requireGit(repo, ["merge", "--ff-only", sourceBranch]);
+  const mergeCommit = await currentCommit(repo);
+
+  let pushResult = "not requested";
+  if (options.push) {
+    await requireGit(repo, ["push", remote, baseBranch]);
+    pushResult = `${remote}/${baseBranch}`;
+  }
+
+  const finalStatus = await gitStatus(repo);
+  await appendIssue(root, issueId, `Delivery closure at ${nowIso()}.
+- Business acceptance: confirmed
+- Repo: \`${repo}\`
+- Source branch: \`${sourceBranch}\`
+- Base branch: \`${baseBranch}\`
+- Source commit: \`${sourceCommit}\`
+- Delivered commit: \`${mergeCommit}\`
+- Remote push: \`${pushResult}\`
+- Current status:
+\`\`\`
+${finalStatus || "clean"}
+\`\`\`
+- Verification:
+${verification}`);
+
+  if (options.status) {
+    await moveIssue(root, issueId, options.status);
+  }
+
+  return `Delivered ${issueId}: ${sourceBranch} -> ${baseBranch} (${mergeCommit}); push ${pushResult}.`;
+}
+
+export { validateDeliveryStatus };

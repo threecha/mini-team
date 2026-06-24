@@ -6,7 +6,7 @@ import { appendIssue, createChildrenFromEpic, createIssue, listIssues, moveIssue
 import { buildContextPack } from "./context.ts";
 import { createRun, executeRun, finishRun } from "./run.ts";
 import { syncLedger } from "./sync.ts";
-import { workCheckpoint, workResume, workStart } from "./work.ts";
+import { validateDeliveryStatus, workCheckpoint, workDeliver, workResume, workStart } from "./work.ts";
 import type { IssueStatus, IssueType } from "./models.ts";
 
 function help(): string {
@@ -33,6 +33,7 @@ Usage:
   mt work start <id> [--no-switch] [--allow-dirty]
   mt work resume <id>
   mt work checkpoint <id> [--message "feat(scope): summary"] [--files a,b] [--verify] [--push]
+  mt work deliver <id> --business-accepted [--base main] [--verify] [--push] [--status review|closed]
 `;
 }
 
@@ -233,6 +234,18 @@ async function main(argv: string[]): Promise<void> {
         files: listFlag(parsed.flags, "files"),
         push: boolFlag(parsed.flags, "push"),
         verify: boolFlag(parsed.flags, "verify")
+      }));
+      return;
+    }
+
+    if (action === "deliver") {
+      const id = requireArg(parsed.positional[0], "issue id");
+      console.log(await workDeliver(root, id, {
+        businessAccepted: boolFlag(parsed.flags, "businessAccepted"),
+        base: stringFlag(parsed.flags, "base"),
+        push: boolFlag(parsed.flags, "push"),
+        verify: boolFlag(parsed.flags, "verify"),
+        status: validateDeliveryStatus(stringFlag(parsed.flags, "status"))
       }));
       return;
     }

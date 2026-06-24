@@ -51,6 +51,7 @@ The split is not ceremonial. The `product` role must translate the product and t
 - Treat business acceptance as the trigger to start main-branch delivery closure for the target project.
 - Before merging, confirm the issue records the accepted scope, delivery commit, verification results, and residual risks.
 - Prefer an explicit project-approved merge path such as a fast-forward merge or pull request. Do not auto-merge or auto-release from acceptance alone.
+- Use `mt work deliver` for the built-in fast-forward delivery path when project policy allows local merge.
 - After merge, push the updated target branch to its remote as part of delivery closure.
 - After merge and push, append the resulting main-branch commit, remote branch status, or PR reference back to the issue.
 

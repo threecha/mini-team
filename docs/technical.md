@@ -299,6 +299,26 @@ mt run exec ISSUE-xxx --role reviewer --model gpt-5.5
 - commit message 必须符合约定。
 - push 时拒绝受保护分支。
 
+### `mt work deliver`
+
+职责：
+
+- 要求用户通过 `--business-accepted` 显式确认业务验收。
+- 复用 project config 中的 product、developer、tester AgentRun 验收门禁。
+- 在项目要求时强制 `--verify`，并在任务分支上执行验证命令。
+- 将 issue 记录的任务分支 fast-forward 合入 `default_base_branch`，默认是 `main`。
+- 传入 `--push` 时推送更新后的 base branch 到项目 remote。
+- 将业务验收、source branch、base branch、交付 commit、push 状态和验证结果写回 issue。
+- 传入 `--status review|closed` 时移动 issue 状态。
+
+安全约束：
+
+- 没有 `--business-accepted` 不执行交付。
+- source branch 不能是受保护分支。
+- 目标 repo 必须是干净工作树。
+- 只支持 fast-forward merge；不能自动制造 merge commit 或解决冲突。
+- 不能绕过项目要求的 AgentRun 验收或验证门禁。
+
 ## Git 策略
 
 账本仓库：
@@ -328,7 +348,7 @@ mt run exec ISSUE-xxx --role reviewer --model gpt-5.5
 - 不允许因为业务验收通过就自动发布、跳过验证或绕过受保护分支策略。
 - 合入和推送完成后应把主分支 commit、远端分支状态或 PR 信息追加回 issue，并将 issue 移动到 review 或 closed，具体状态由项目策略决定。
 
-未来如果增加 `mt work merge` 或 GitHub PR 集成，该命令也必须保留上述显式确认、验证记录、远端同步记录和受保护分支约束。
+未来如果增加 GitHub PR 集成，该命令也必须保留上述显式确认、验证记录、远端同步记录和受保护分支约束。
 
 ## 受保护分支
 
