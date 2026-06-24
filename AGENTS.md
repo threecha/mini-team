@@ -15,6 +15,7 @@
 - Do not introduce a daemon, RPC server, message queue, vector database, web UI, online agent runtime, automatic local patch executor, or GitHub Issues synchronization unless the issue is explicitly scoped to update the product and technical design.
 - Preserve safety defaults: no automatic protected-branch commits or pushes, no automatic release, no commit without an explicit message, no push without an explicit flag, and no verification run unless explicitly requested or required by project policy.
 - Keep multi-project management based on ledger project configuration and issue metadata rather than ledger branches.
+- After product, developer, tester, and business acceptance pass, start the target project's main-branch merge flow. This is an explicit delivery step, not permission to bypass protected branches, verification records, or user confirmation.
 
 ## Development Standard
 
@@ -44,6 +45,13 @@ The split is not ceremonial. The `product` role must translate the product and t
 - Do not include AI/tool attribution in commit messages, PR text, code comments, or generated artifacts.
 - Do not commit or push from protected branches: `main`, `master`, `trunk`, or the configured project base branch.
 - Do not commit until product, developer, and tester acceptance runs have passed.
+
+## Main-Branch Merge Flow
+
+- Treat business acceptance as the trigger to start main-branch delivery closure for the target project.
+- Before merging, confirm the issue records the accepted scope, delivery commit, verification results, and residual risks.
+- Prefer an explicit project-approved merge path such as a fast-forward merge or pull request. Do not auto-merge, auto-push, or auto-release from acceptance alone.
+- After merge or PR creation, append the resulting main-branch commit or PR reference back to the issue.
 
 ## Acceptance Gate
 

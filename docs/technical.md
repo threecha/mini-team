@@ -314,6 +314,21 @@ mt run exec ISSUE-xxx --role reviewer --model gpt-5.5
 - 不自动推主分支。
 - 不自动发布。
 
+## 主分支合入流程
+
+当 issue 已通过 product、developer、tester 三类 AgentRun 验收，并且用户确认业务验收通过后，`miniteam` 工作流应进入目标项目的主分支合入流程。
+
+第一版的合入流程是显式流程，不是自动化发布器。实现和操作应保持以下约束：
+
+- 合入前必须已有通过验证的任务分支 commit。
+- issue 必须记录交付 commit、验证命令、验证结果和剩余风险。
+- 合入前必须确认目标 repo 工作树干净，且任务分支基于预期 base branch。
+- 合入主分支必须是显式动作，可以是本地 fast-forward merge、人工 pull request，或项目配置允许的其他审核流程。
+- 不允许因为业务验收通过就自动 push 主分支、自动发布、跳过验证或绕过受保护分支策略。
+- 合入完成后应把主分支 commit 或 PR 信息追加回 issue，并将 issue 移动到 review 或 closed，具体状态由项目策略决定。
+
+未来如果增加 `mt work merge` 或 GitHub PR 集成，该命令也必须保留上述显式确认、验证记录和受保护分支约束。
+
 ## 受保护分支
 
 受保护分支包括：
