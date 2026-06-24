@@ -2,13 +2,13 @@
 
 ## Positioning
 
-`miniteam` is a personal AI engineering-team CLI. It uses a private GitHub repository as a shared ledger for issues, checkpoints, and short-lived agent runs across multiple code projects.
+`miniteam` is a personal AI engineering-team CLI. The tool source code lives in this repository, while the runtime ledger should live in a separate private GitHub repository.
 
 The first version is optimized for one developer moving between computers. It keeps task state in this ledger and code state in each target project branch.
 
 ## Product Capabilities
 
-- Markdown issue ledger with append-only progress logs.
+- Separate Markdown issue ledger with append-only progress logs.
 - Multi-project config under `projects/`.
 - Epic-to-issue decomposition for large tasks.
 - Bounded context packs that avoid relying on chat history.
@@ -18,12 +18,14 @@ The first version is optimized for one developer moving between computers. It ke
 
 ## Primary User Flow
 
-1. Create an issue or epic in the ledger.
-2. Build a context pack for the current minimal verifiable task.
-3. Run a short-lived agent in Codex using that context pack.
-4. Append progress and checkpoints to the issue.
-5. Commit and optionally push a target-project task branch.
-6. Sync the ledger and resume from another computer when needed.
+1. Install or update the CLI from this tool repository.
+2. Clone or initialize a separate ledger repository.
+3. Create an issue or epic in the ledger.
+4. Build a context pack for the current minimal verifiable task.
+5. Run a short-lived agent in Codex using that context pack.
+6. Append progress and checkpoints to the issue.
+7. Commit and optionally push a target-project task branch.
+8. Sync the ledger and resume from another computer when needed.
 
 ## Non-goals For V1
 

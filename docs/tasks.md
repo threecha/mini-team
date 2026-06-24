@@ -13,6 +13,7 @@
 - Work start, resume, and checkpoint.
 - Commit message policy checks.
 - Minimal Node test suite.
+- Tool repository and ledger repository are separated through `--home`, `MINITEAM_HOME`, and the default `~/.miniteam-ledger`.
 
 ## Suggested Next Tasks
 

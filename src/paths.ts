@@ -1,16 +1,22 @@
 import { cwd } from "node:process";
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { existsSync } from "node:fs";
 
-export function ledgerRoot(start = cwd()): string {
+export function defaultLedgerRoot(): string {
+  return join(homedir(), ".miniteam-ledger");
+}
+
+export function ledgerRoot(start = cwd(), explicitHome?: string): string {
+  if (explicitHome) return resolve(explicitHome);
   if (process.env.MINITEAM_HOME) return resolve(process.env.MINITEAM_HOME);
   let current = resolve(start);
   while (true) {
-    if (existsSync(join(current, ".miniteam.yml")) || existsSync(join(current, "package.json"))) {
+    if (existsSync(join(current, ".miniteam.yml"))) {
       return current;
     }
     const parent = dirname(current);
-    if (parent === current) return resolve(start);
+    if (parent === current) return defaultLedgerRoot();
     current = parent;
   }
 }

@@ -4,13 +4,17 @@
 
 The CLI is a Node.js 26 TypeScript application with no external runtime dependencies. Node's built-in TypeScript type stripping runs the `.ts` entrypoint directly.
 
-Long-lived state is persisted as files in the ledger repository:
+This repository is the tool repository. Runtime ledger files are stored in a separate ledger repository selected by `--home`, `MINITEAM_HOME`, a parent `.miniteam.yml`, or the default `~/.miniteam-ledger`.
+
+Long-lived runtime state is persisted as files in the ledger repository:
 
 - `issues/`: Markdown issues with YAML frontmatter.
 - `projects/`: YAML project adapters.
 - `contexts/`: generated bounded context packs.
 - `runs/`: JSON AgentRun records.
 - `agents/`: shared team rules.
+
+The CLI source repository should not contain live `issues/`, `runs/`, `contexts/`, or project ledger files.
 
 ## AgentRun Lifecycle
 

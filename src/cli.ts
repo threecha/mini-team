@@ -13,7 +13,9 @@ function help(): string {
   return `miniteam CLI
 
 Usage:
-  mt init
+  mt --home <ledger-repo> <command>
+  mt home
+  mt init [--home <ledger-repo>]
   mt sync
   mt issue create --title <title> [--project facos-apis]
   mt issue append <id> --message <text>
@@ -30,14 +32,32 @@ Usage:
 `;
 }
 
+function splitGlobalArgs(argv: string[]): { home?: string; args: string[] } {
+  const args: string[] = [];
+  let home: string | undefined;
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    if (arg === "--home") {
+      home = argv[index + 1];
+      index += 1;
+    } else if (arg.startsWith("--home=")) {
+      home = arg.slice("--home=".length);
+    } else {
+      args.push(arg);
+    }
+  }
+  return { home, args };
+}
+
 function requireArg(value: string | undefined, name: string): string {
   if (!value) throw new Error(`Missing ${name}.`);
   return value;
 }
 
 async function main(argv: string[]): Promise<void> {
-  const [domain, action, ...rest] = argv;
-  const root = ledgerRoot();
+  const global = splitGlobalArgs(argv);
+  const [domain, action, ...rest] = global.args;
+  const root = ledgerRoot(process.cwd(), global.home);
   const parsed = parseArgs(rest);
 
   if (!domain || domain === "help" || domain === "--help" || domain === "-h") {
@@ -46,9 +66,15 @@ async function main(argv: string[]): Promise<void> {
   }
 
   if (domain === "init") {
-    const created = await initLedger(root);
-    console.log(`Initialized miniteam ledger at ${root}`);
+    const initRoot = ledgerRoot(process.cwd(), global.home ?? stringFlag(parsed.flags, "home"));
+    const created = await initLedger(initRoot);
+    console.log(`Initialized miniteam ledger at ${initRoot}`);
     console.log(created.map((item) => `- ${item}`).join("\n"));
+    return;
+  }
+
+  if (domain === "home") {
+    console.log(root);
     return;
   }
 
