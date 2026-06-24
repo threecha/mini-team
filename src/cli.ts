@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { parseArgs, stringFlag, boolFlag, listFlag } from "./utils/args.ts";
-import { ledgerRoot } from "./paths.ts";
+import { assertLedgerRootIsNotToolRepository, ledgerRoot } from "./paths.ts";
 import { initLedger } from "./init.ts";
 import { appendIssue, createChildrenFromEpic, createIssue, listIssues, moveIssue } from "./ledger.ts";
 import { buildContextPack } from "./context.ts";
@@ -67,6 +67,7 @@ async function main(argv: string[]): Promise<void> {
 
   if (domain === "init") {
     const initRoot = ledgerRoot(process.cwd(), global.home ?? stringFlag(parsed.flags, "home"));
+    assertLedgerRootIsNotToolRepository(initRoot);
     const created = await initLedger(initRoot);
     console.log(`Initialized miniteam ledger at ${initRoot}`);
     console.log(created.map((item) => `- ${item}`).join("\n"));
@@ -77,6 +78,8 @@ async function main(argv: string[]): Promise<void> {
     console.log(root);
     return;
   }
+
+  assertLedgerRootIsNotToolRepository(root);
 
   if (domain === "sync") {
     console.log(await syncLedger(root));

@@ -15,11 +15,20 @@ function branchFor(issueId: string, project?: ProjectConfig): string {
   return `${prefix}${issueId.toLowerCase()}`;
 }
 
+export function isProtectedBranch(branch: string, project?: ProjectConfig): boolean {
+  const protectedBranches = new Set(["main", "master", "trunk"]);
+  if (project?.default_base_branch) protectedBranches.add(project.default_base_branch);
+  return protectedBranches.has(branch);
+}
+
 export async function workStart(root: string, issueId: string, options: { noSwitch?: boolean; allowDirty?: boolean } = {}): Promise<string> {
   const issue = await findIssue(root, issueId);
   const project = await loadProject(root, issue.frontmatter.project);
   const repo = requireRepo(project);
   const targetBranch = issue.frontmatter.branch ?? branchFor(issueId, project);
+  if (isProtectedBranch(targetBranch, project)) {
+    throw new Error(`Refusing to start work on protected branch: ${targetBranch}`);
+  }
   const status = await gitStatus(repo);
   if (status.trim() && !options.allowDirty) {
     throw new Error(`Target repo has local changes. Use --allow-dirty if this is expected.\n${status}`);
@@ -76,6 +85,9 @@ export async function workCheckpoint(root: string, issueId: string, options: {
   if (options.message) {
     const errors = validateCommitMessage(options.message);
     if (errors.length) throw new Error(errors.join("\n"));
+    if (options.push && isProtectedBranch(branch, project)) {
+      throw new Error(`Refusing to push protected branch: ${branch}`);
+    }
     const files = options.files?.length ? options.files : statusBefore
       .split(/\r?\n/)
       .map((line) => line.slice(3).trim())
