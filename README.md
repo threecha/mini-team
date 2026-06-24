@@ -26,7 +26,8 @@ mt work resume ISSUE-20260624-213000
 5. Start short-lived agent runs, optionally execute a model run with `mt run exec`, and append checkpoints.
 6. Commit work in the target project branch when a minimal task is done.
 7. After product, developer, tester, and business acceptance pass, start the main-branch merge flow for the target project.
-8. Sync the ledger through GitHub so another computer can resume.
+8. After the accepted change is merged, push the updated target branch to its remote and record the remote state in the issue.
+9. Sync the ledger through GitHub so another computer can resume.
 
 ## Safety Defaults
 
@@ -37,7 +38,7 @@ mt work resume ISSUE-20260624-213000
 - Projects can require product, developer, and tester agent acceptance before `mt work checkpoint` may commit or push.
 - Projects can require `--verify` before `mt work checkpoint` may commit or push.
 - Commit messages are rejected if they contain AI/tool attribution.
-- Main branches are not pushed or released by this tool.
+- Main branches are pushed only as an explicit post-merge delivery step after acceptance, never as an implicit side effect.
 - Business acceptance starts the merge flow, but it does not bypass protected-branch, verification, or explicit push rules.
 
 ## Ledger Location

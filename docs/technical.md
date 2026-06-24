@@ -311,7 +311,7 @@ mt run exec ISSUE-xxx --role reviewer --model gpt-5.5
 
 - 每个业务项目使用自己的任务分支。
 - AI/agent 可以提交任务分支。
-- 不自动推主分支。
+- 不在验收和合入流程之外自动推主分支。
 - 不自动发布。
 
 ## 主分支合入流程
@@ -324,10 +324,11 @@ mt run exec ISSUE-xxx --role reviewer --model gpt-5.5
 - issue 必须记录交付 commit、验证命令、验证结果和剩余风险。
 - 合入前必须确认目标 repo 工作树干净，且任务分支基于预期 base branch。
 - 合入主分支必须是显式动作，可以是本地 fast-forward merge、人工 pull request，或项目配置允许的其他审核流程。
-- 不允许因为业务验收通过就自动 push 主分支、自动发布、跳过验证或绕过受保护分支策略。
-- 合入完成后应把主分支 commit 或 PR 信息追加回 issue，并将 issue 移动到 review 或 closed，具体状态由项目策略决定。
+- 合入完成后应推送更新后的目标分支到远端，使远端仓库和其他电脑可以恢复到已验收状态。
+- 不允许因为业务验收通过就自动发布、跳过验证或绕过受保护分支策略。
+- 合入和推送完成后应把主分支 commit、远端分支状态或 PR 信息追加回 issue，并将 issue 移动到 review 或 closed，具体状态由项目策略决定。
 
-未来如果增加 `mt work merge` 或 GitHub PR 集成，该命令也必须保留上述显式确认、验证记录和受保护分支约束。
+未来如果增加 `mt work merge` 或 GitHub PR 集成，该命令也必须保留上述显式确认、验证记录、远端同步记录和受保护分支约束。
 
 ## 受保护分支
 
