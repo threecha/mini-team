@@ -1,4 +1,20 @@
-# miniteam Development Rules
+# miniteam Agent Rules
+
+## Normative Project Sources
+
+- `README.md`, `docs/product.md`, and `docs/technical.md` are normative for this repository.
+- All implementation, tests, documentation, issue handling, and checkpoint work must preserve the product and technical constraints described in those documents.
+- If this file and the product or technical docs appear to be in tension, follow the stricter constraint that best preserves the documented architecture unless the current issue explicitly updates the product or technical design.
+- Do not rely on chat memory as the source of truth for repository policy. Re-read the normative docs when a task touches project scope, architecture, workflow, safety defaults, or agent behavior.
+
+## Architecture Guardrails
+
+- Keep the `miniteam` repository as the CLI/tool source repository only. Do not add runtime ledger directories such as `issues/`, `runs/`, `contexts/`, `projects/`, `agents/`, `templates/`, or `.miniteam.yml` to this repository unless the product and technical docs are intentionally changed first.
+- Runtime ledger data belongs in a separate Git repository. The `miniteam` codebase may be managed as a project inside that ledger through project metadata, but the ledger must not be embedded in this tool repository by default.
+- Preserve the first-version architecture: local CLI plus Git ledger, short-lived `AgentRun` records, bounded context packs, and target-project Git branches for code delivery.
+- Do not introduce a daemon, RPC server, message queue, vector database, web UI, online agent runtime, automatic local patch executor, or GitHub Issues synchronization unless the issue is explicitly scoped to update the product and technical design.
+- Preserve safety defaults: no automatic protected-branch commits or pushes, no automatic release, no commit without an explicit message, no push without an explicit flag, and no verification run unless explicitly requested or required by project policy.
+- Keep multi-project management based on ledger project configuration and issue metadata rather than ledger branches.
 
 ## Development Standard
 
@@ -7,6 +23,7 @@
 - Keep changes scoped to the issue. Do not mix refactors, formatting churn, or unrelated cleanup into feature/fix work.
 - Add or update tests whenever behavior changes. For shared behavior, cover both the normal path and the failure path.
 - Record verification commands and residual risks in the issue before moving it to review or closed.
+- For documentation-only changes, still verify that the edited documents are consistent with the normative product and technical docs.
 
 ## Required Agent Split
 
@@ -17,6 +34,8 @@ Every implementation issue must be split across separate agents:
 - `tester`: validates acceptance criteria, regression coverage, and residual risks.
 
 Each role must complete its own `AgentRun`. A role is accepted only when the run status is `completed` and the run summary includes the configured pass phrase, defaulting to `ACCEPTED`.
+
+The split is not ceremonial. The `product` role must translate the product and technical docs into issue-specific scope and acceptance criteria. The `developer` role must implement only that scoped change. The `tester` role must verify both the issue acceptance criteria and continued alignment with the documented architecture.
 
 ## Commit Standard
 
@@ -41,3 +60,8 @@ require_verification_before_commit: true
 ```
 
 With this policy enabled, `mt work checkpoint` rejects commits and pushes until all required roles have accepted the issue and `--verify` has run.
+
+## Skills And Repository Rules
+
+- Repository-specific policy belongs in `AGENTS.md` and the normative docs, because they travel with the code and are visible to every agent working in this repository.
+- Create a skill only for reusable behavior that should apply across repositories or tools. Do not use a personal skill as the only place where `miniteam` repository rules are defined.
