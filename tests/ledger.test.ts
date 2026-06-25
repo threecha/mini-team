@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { initLedger } from "../src/init.ts";
 import { appendIssue, createChildrenFromEpic, createIssue, findIssue, listIssues, moveIssue, summarizeEpic } from "../src/ledger.ts";
 import { buildContextPack } from "../src/context.ts";
-import { createRun, executeRun, finishRun } from "../src/run.ts";
+import { applyPatchFromRun, createRun, executeRun, exportRunPrompt, finishRun } from "../src/run.ts";
 import { validateCommitMessage } from "../src/commit-policy.ts";
 import { isProtectedBranch, workCheckpoint, workDeliver } from "../src/work.ts";
 
@@ -47,6 +47,12 @@ repo: ${repo}
 remote: ${remote}
 default_base_branch: ${defaultBaseBranch}
 `);
+}
+
+function runIdFromResult(result: string): string {
+  const match = result.match(/(?:Run|for) (run-[^\s:]+)/);
+  assert.ok(match, `expected run id in result: ${result}`);
+  return match[1];
 }
 
 test("issue lifecycle supports create append move close", async () => {
@@ -163,6 +169,116 @@ test("run completion updates status and appends issue progress", async () => {
     assert.match(refreshed.body, /Review passed/);
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("run prompt exports a patch proposal prompt without applying changes", async () => {
+  const root = await tempRoot();
+  try {
+    const issue = await createIssue(root, { title: "Export patch prompt", project: "example-project" });
+
+    const result = await exportRunPrompt(root, issue.frontmatter.id, { role: "developer", patchProposal: true });
+
+    assert.match(result, /Prompt exported/);
+    const runId = runIdFromResult(result);
+    const prompt = await readFile(join(root, "runs", issue.frontmatter.id, `${runId}-prompt.md`), "utf8");
+    assert.match(prompt, /patch proposal only/);
+    assert.match(prompt, /```diff/);
+    const runFile = JSON.parse(await readFile(join(root, "runs", issue.frontmatter.id, `${runId}.json`), "utf8"));
+    assert.equal(runFile.status, "waiting_user");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("run apply-patch applies reviewed patch proposals from run output", async () => {
+  const root = await tempRoot();
+  const repo = await mkdtemp(join(tmpdir(), "miniteam-repo-"));
+  const previousKey = process.env.OPENAI_API_KEY;
+  const previousFetch = globalThis.fetch;
+  try {
+    await initGitRepo(repo, "work/issue-patch");
+    await configureProject(root, repo);
+    process.env.OPENAI_API_KEY = "test-key";
+    globalThis.fetch = (async () => new Response(JSON.stringify({
+      output_text: `Patch proposal:
+\`\`\`diff
+--- a/README.md
++++ b/README.md
+@@ -1 +1,2 @@
+ hello
++patched
+\`\`\`
+Verification: npm test`
+    }), { status: 200, headers: { "Content-Type": "application/json" } })) as typeof fetch;
+    const issue = await createIssue(root, { title: "Apply reviewed patch", project: "example-project" });
+    const result = await executeRun(root, issue.frontmatter.id, { role: "developer", model: "test-model", patchProposal: true });
+    const runId = runIdFromResult(result);
+
+    const applied = await applyPatchFromRun(root, runId);
+
+    assert.match(applied, /Patch proposal/);
+    assert.equal(await readFile(join(repo, "README.md"), "utf8"), "hello\npatched\n");
+    const refreshed = await findIssue(root, issue.frontmatter.id);
+    assert.match(refreshed.body, /Patch proposal from `run-/);
+    assert.match(refreshed.body, /proposal\.patch/);
+  } finally {
+    if (previousKey === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = previousKey;
+    globalThis.fetch = previousFetch;
+    await rm(root, { recursive: true, force: true });
+    await rm(repo, { recursive: true, force: true });
+  }
+});
+
+test("run apply-patch records blocked follow-up run when verification fails", async () => {
+  const root = await tempRoot();
+  const repo = await mkdtemp(join(tmpdir(), "miniteam-repo-"));
+  const previousKey = process.env.OPENAI_API_KEY;
+  const previousFetch = globalThis.fetch;
+  try {
+    await initGitRepo(repo, "work/issue-verify-fails");
+    await writeFile(join(root, "projects", "example-project.yml"), `key: example-project
+repo: ${repo}
+default_base_branch: main
+verify:
+  smoke: node -e "process.exit(1)"
+`);
+    process.env.OPENAI_API_KEY = "test-key";
+    globalThis.fetch = (async () => new Response(JSON.stringify({
+      output_text: `\`\`\`diff
+--- a/README.md
++++ b/README.md
+@@ -1 +1,2 @@
+ hello
++needs follow up
+\`\`\``
+    }), { status: 200, headers: { "Content-Type": "application/json" } })) as typeof fetch;
+    const issue = await createIssue(root, { title: "Patch needs follow up", project: "example-project" });
+    const result = await executeRun(root, issue.frontmatter.id, { role: "developer", model: "test-model", patchProposal: true });
+    const runId = runIdFromResult(result);
+
+    await assert.rejects(
+      applyPatchFromRun(root, runId, { verify: true, followUpRole: "tester" }),
+      /Follow-up run: run-/
+    );
+
+    assert.equal(await readFile(join(repo, "README.md"), "utf8"), "hello\nneeds follow up\n");
+    const runsDir = join(root, "runs", issue.frontmatter.id);
+    const files = await import("node:fs/promises").then((fs) => fs.readdir(runsDir));
+    const runFiles = await Promise.all(files.filter((file) => file.endsWith(".json")).map(async (file) => {
+      return JSON.parse(await readFile(join(runsDir, file), "utf8"));
+    }));
+    assert.ok(runFiles.some((run) => run.role === "tester" && run.status === "blocked"));
+    const refreshed = await findIssue(root, issue.frontmatter.id);
+    assert.match(refreshed.body, /verification failed/);
+    assert.match(refreshed.body, /Follow-up run/);
+  } finally {
+    if (previousKey === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = previousKey;
+    globalThis.fetch = previousFetch;
+    await rm(root, { recursive: true, force: true });
+    await rm(repo, { recursive: true, force: true });
   }
 });
 

@@ -11,10 +11,14 @@
 - 用户输入需求。
 - CLI 创建或读取账本 issue。
 - CLI 生成 bounded context pack。
-- CLI 生成 bounded context pack，并通过 `mt run exec` 调用模型完成一次短生命周期 run。
+- coordinator 判断当前任务是否可开发；如果不可开发，记录问题并等待用户决策。
+- 如果可开发，CLI 通过 `mt run exec` 调用 product、developer、tester 等短生命周期 run 推进任务。
 - 进展、问题、checkpoint 写回账本。
-- 代码在业务项目自己的任务分支中提交。
+- 审核后的 patch proposal 可以显式应用、验证，并在业务项目自己的任务分支中 checkpoint。
+- product、developer、tester 验收通过后，任务进入交付收口。
 - 用户在家里或公司电脑都能通过账本和业务分支恢复现场。
+
+产品目标不是只记录 agent 活动，而是让一个小型 AI 团队在安全边界内持续推进开发闭环。默认体验应尽量接近“用户提出目标，团队完成可验收交付”；只有遇到业务决策、安全确认、权限凭据、不可恢复验证失败、受保护分支合入或发布边界时，才停下来等待用户。
 
 ## 目标用户
 
@@ -96,6 +100,32 @@ issue 使用 `project` 字段关联具体项目。账本不通过分支区分项
 
 大任务可以大，但每个 AgentRun 和每次代码提交必须小。
 
+coordinator 的产品职责不是只生成一个计划后结束，而是持续把 Epic 推进到下一个最小可验收 Issue：发现缺口时进入 discovery，信息足够时创建任务合同，子 Issue 完成后更新 Epic 进度，并选择下一个可执行子 Issue。除非遇到明确阻塞，系统不应在“刚拆完任务”或“刚跑完一个开发 run”后无理由停住。
+
+### 自动推进闭环
+
+`miniteam` 的默认目标闭环是：
+
+```text
+需求输入
+-> coordinator run 判定范围
+-> product run 固化验收标准
+-> developer run 生成 patch proposal
+-> apply-patch 显式应用并可选验证
+-> tester run 验证验收标准和回归风险
+-> product/developer/tester 验收通过
+-> checkpoint 提交任务分支
+-> deliver 进入业务验收后的合入收口
+```
+
+该闭环强调“少干预”，但不是无限自动化。系统应自动推进可判断、可恢复、可验证的步骤；以下情况必须停下来：
+
+- 缺少业务规则或验收标准，agent 无法可靠推断。
+- 需要破坏性操作、凭据、外部权限或发布动作。
+- 验证失败且没有新的诊断信息或明确修复路径。
+- 即将触碰受保护分支、主分支合入或业务验收确认。
+- 项目配置要求用户确认或组织审核。
+
 ### 跨电脑恢复
 
 跨电脑恢复依赖两类 Git 仓库：
@@ -146,9 +176,11 @@ agent 不是长期在线角色，而是一次短生命周期执行。
 - tester run
 - reviewer run
 
-当前 runner 的目标是让 `mt` 真的调用模型，而不是只导出 prompt。`mt run exec <issue-id>` 会创建 AgentRun、读取 context pack、调用 OpenAI Responses API、把输出保存到 `runs/<issue-id>/`，并把摘要 append 到 issue。
+当前 runner 的目标是让 `mt` 支持可记录、可恢复、可审查的一次性模型执行。`mt run exec <issue-id>` 会创建 AgentRun、读取 context pack、调用 OpenAI Responses API、把输出保存到 `runs/<issue-id>/`，并把摘要 append 到 issue。`mt run prompt <issue-id> --patch-proposal` 可以只导出提示词，让用户在外部工具中获得 patch proposal。
 
-当前 runner 仍然是文本执行结果，不是本地工具执行器。也就是说，模型可以基于上下文给出实现方案、审查结论、测试建议或任务拆分，但它还不会自动调用本地编辑器、shell、patch 工具去直接修改业务仓库文件。
+当前 runner 仍然不是在线 agent runtime，也不会把本地 shell、编辑器或 patch 工具直接暴露给模型。模型只能产出文本或 patch proposal。用户审查后，可以显式运行 `mt run apply-patch <run-id>` 应用 proposal；传入 `--verify` 时会执行项目验证命令，失败则记录 blocked follow-up AgentRun。
+
+coordinator run 是团队入口。它的职责是读取 issue、项目配置、最近 checkpoint 和子 run 结果，决定下一步应该启动 product、developer、tester、reviewer 中的哪类 run，或把任务标记为 blocked/review/deliver-ready。长期状态必须写回账本，不能靠某个聊天窗口记住。
 
 ### 上下文控制
 
@@ -179,7 +211,9 @@ mt epic split <id>
 mt epic summary <id>
 mt context build <id>
 mt run create <id> --role coordinator
+mt run prompt <id> --role developer --patch-proposal
 mt run exec <id> --role developer
+mt run apply-patch <run-id> --verify
 mt run complete <run-id> --summary <text>
 mt run fail <run-id> --summary <text>
 mt work start <id>
@@ -187,6 +221,16 @@ mt work resume <id>
 mt work checkpoint <id> --verify
 mt work deliver <id> --business-accepted --verify --push --status closed
 ```
+
+### 目标编排命令
+
+自动团队闭环的目标命令是：
+
+```bash
+mt work execute <id> --until review
+```
+
+该命令尚未实现。它应在同一个显式用户动作内按策略推进 coordinator/product/developer/tester run，直到达到 `blocked`、`review`、`deliver-ready` 或用户指定的停止点。第一版可以分阶段实现，但产品设计必须以这个闭环为目标，而不是停留在单次 run 记录器。
 
 ## 工具仓库与账本仓库
 
@@ -216,6 +260,11 @@ CLI 会拒绝把 `mini-team` 工具仓库本身当成账本根目录。
 - 不自动发布。
 - 业务验收通过后进入主分支合入流程；合入完成后，推送远端是交付闭环的一部分，但仍不能自动发布。
 - `mt run exec` 需要显式配置 `OPENAI_API_KEY`，默认模型可通过 `MINITEAM_MODEL` 调整。
+- `mt run prompt --patch-proposal` 只导出受控提示词，不修改业务仓库。
+- `mt run apply-patch` 只在用户显式调用时应用 patch proposal，并拒绝在受保护分支上应用。
+- `mt run apply-patch --verify` 运行项目验证；验证失败会记录 blocked follow-up AgentRun。
+- 自动推进只能在当前任务分支和显式 issue 范围内发生。
+- 自动推进不得绕过 product、developer、tester 验收门禁。
 - `mt work checkpoint` 只有传入 `--message` 才提交。
 - `mt work checkpoint` 只有传入 `--push` 才推送。
 - `mt work checkpoint --verify` 才执行项目配置中的验证命令。
@@ -242,7 +291,6 @@ CLI 会拒绝把 `mini-team` 工具仓库本身当成账本根目录。
 可能的下一阶段：
 
 - `mt issue show`
-- 模型输出到本地 patch 的安全审核与应用流程
 - 基于 Codex/Agents SDK 的工具调用 runner
 - Codex 子线程/agent runner 集成
 - GitHub Issues 双向同步

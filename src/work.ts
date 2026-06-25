@@ -39,7 +39,7 @@ function runShell(cwd: string, command: string): Promise<string> {
   });
 }
 
-async function runVerification(repo: string, project?: ProjectConfig): Promise<string> {
+export async function runProjectVerification(repo: string, project?: ProjectConfig): Promise<string> {
   const commands = Object.entries(project?.verify ?? {});
   if (commands.length === 0) return "not configured";
   const results: string[] = [];
@@ -184,7 +184,7 @@ export async function workCheckpoint(root: string, issueId: string, options: {
     await requireAgentAcceptance(root, issueId, project);
   }
 
-  let verification = options.verify ? await runVerification(repo, project) : "not requested";
+  let verification = options.verify ? await runProjectVerification(repo, project) : "not requested";
 
   if (options.message) {
     const errors = validateCommitMessage(options.message);
@@ -260,7 +260,7 @@ export async function workDeliver(root: string, issueId: string, options: {
 
   await requireGit(repo, ["switch", sourceBranch]);
   const sourceCommit = await currentCommit(repo);
-  const verification = options.verify ? await runVerification(repo, project) : "not requested";
+  const verification = options.verify ? await runProjectVerification(repo, project) : "not requested";
   const statusAfterVerify = await gitStatus(repo);
   if (statusAfterVerify.trim()) {
     throw new Error(`Verification left local changes. Commit or discard them before delivery.\n${statusAfterVerify}`);

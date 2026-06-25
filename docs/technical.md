@@ -10,6 +10,7 @@
 - 个人研发团队场景不需要第一版就引入 RPC、daemon、队列或数据库。
 - agent 的长期状态不应放在进程内存或聊天历史里，而应落到账本和 checkpoint。
 - 代码交付仍然走目标项目自己的 Git 分支和 commit。
+- 自动化目标不是只创建 run 记录，而是在一个显式 CLI 动作内持续推进可恢复、可验证的 agent 团队闭环。
 
 ## 技术栈
 
@@ -196,6 +197,9 @@ created
 - 持久化 run JSON
 - 通过 `mt run exec` 调用 OpenAI Responses API 执行一次模型 run
 - 保存模型输出并释放 lease
+- 通过 `mt run prompt` 导出可审查 prompt
+- 通过 `mt run apply-patch` 显式应用已审查 patch proposal
+- 在 patch apply 后按需执行项目验证，并在失败时记录 blocked follow-up run
 - 通过 `mt run complete` / `mt run fail` / `mt run block` 手工收尾 run
 
 当前 CLI 不负责：
@@ -203,10 +207,61 @@ created
 - 维持 agent daemon
 - agent 间 RPC 通信
 - 自动给模型暴露本地 shell、编辑器或 patch 工具
+- 在没有用户显式命令的情况下修改业务仓库
+
+## AgentRunner 与团队编排
+
+CLI 需要把“启动一次 agent run”和“推进一个 issue”分开建模。
+
+`AgentRunner` 是单次 run 执行器：
+
+```ts
+interface AgentRunner {
+  run(spec: AgentRunSpec): Promise<AgentRunResult>;
+}
+```
+
+第一版 runner 类型：
+
+- `manual-runner`：只导出 prompt/context pack，交给用户或外部 Codex 窗口执行。
+- `openai-api-runner`：通过 Responses API 执行一次文本模型 run。
+- `patch-proposal-runner`：要求模型输出统一 diff，由 `mt run apply-patch` 受控应用。
+
+后续 runner 可以接 Codex 子线程、Agents SDK 或更完整的工具调用层，但必须保留短生命周期、bounded context、账本记录和安全门禁。
+
+`Coordinator` 是 issue 级编排器，不是长期在线进程。它每次运行都从账本恢复状态，然后选择下一步：
+
+```text
+read issue + project config + latest checkpoint
+-> if scope unclear: create/complete product run, then blocked/waiting_user
+-> if acceptance missing: run product
+-> if implementation missing: run developer
+-> if patch proposal exists and policy allows: apply patch with verification
+-> if implementation changed: run tester
+-> if required roles accepted: mark review or deliver-ready
+-> else create the next bounded follow-up run
+```
+
+这个循环可以由目标命令驱动：
+
+```bash
+mt work execute ISSUE-xxx --until review
+mt work execute ISSUE-xxx --until deliver-ready
+```
+
+`mt work execute` 是同步 CLI 编排命令，不是 daemon。它可以在一次显式用户动作中连续创建并执行多个短生命周期 AgentRun，但每一步都必须写回账本。它到达以下状态之一时停止：
+
+- `blocked`：缺业务规则、权限、凭据、依赖或验证恢复路径。
+- `review`：product/developer/tester 所需验收通过，等待用户或项目审核。
+- `deliver-ready`：业务验收前置记录齐全，可以由用户显式运行 `mt work deliver`。
+- `failed`：工具错误、patch 无法应用、runner 输出不满足契约。
+- 用户指定的 `--until` 停止点。
+
+该编排层让 `miniteam` 更接近“自动完成开发的团队”，但不引入长期进程或隐式本地工具权限。
 
 ## Model Runner
 
-`mt run exec <issue-id>` 是第一版的最小模型调用入口。
+`mt run exec <issue-id>` 是第一版的最小模型调用入口，`mt run prompt <issue-id>` 是不调用模型的 prompt 导出入口。
 
 执行流程：
 
@@ -226,12 +281,43 @@ created
 export OPENAI_API_KEY=...
 export MINITEAM_MODEL=gpt-5.5
 mt run exec ISSUE-xxx --role developer
+mt run exec ISSUE-xxx --role developer --patch-proposal
 mt run exec ISSUE-xxx --role reviewer --model gpt-5.5
+mt run prompt ISSUE-xxx --role developer --patch-proposal
 ```
 
 `OPENAI_BASE_URL` 仅用于测试或代理环境，默认是 `https://api.openai.com/v1`。
 
-当前 runner 使用文本输入输出，不给模型提供本地工具调用能力。因此它能产出分析、计划、审查、任务拆分和建议补丁，但不能自动修改业务仓库。后续若要实现“模型直接改代码”，需要增加受控工具层，例如 patch proposal、用户确认、验证、checkpoint 的完整链路。
+当前 runner 使用文本输入输出，不给模型提供本地工具调用能力。因此它能产出分析、计划、审查、任务拆分和 patch proposal，但不能自动修改业务仓库。
+
+## Controlled Patch Proposal
+
+`mt run apply-patch <run-id>` 是受控执行层的最小实现。它不调用模型，只处理已经保存到 run output 中的 unified diff。
+
+执行流程：
+
+1. 读取 `runs/<issue-id>/<run-id>.json`。
+2. 从 run `output_refs` 中读取模型输出。
+3. 提取 fenced `diff` / `patch` 代码块，或直接提取 unified diff。
+4. 将提取结果保存为 `runs/<issue-id>/<run-id>-proposal.patch`。
+5. 检查目标项目当前分支，拒绝在 `main`、`master`、`trunk` 或 `default_base_branch` 上应用。
+6. 执行 `git apply --check <patch>`。
+7. 执行 `git apply <patch>`。
+8. 传入 `--verify` 时执行 project config 中的验证命令。
+9. 验证失败时保留已应用变更，创建一个 blocked follow-up AgentRun，并把失败输出追加到 issue。
+10. 验证通过或未请求验证时，把 patch、repo、branch 和验证状态追加到 issue。
+
+配置：
+
+```bash
+mt run apply-patch run-xxx
+mt run apply-patch run-xxx --verify
+mt run apply-patch run-xxx --verify --follow-up-role tester
+```
+
+该命令是显式用户动作，不是模型自动工具调用。它不会 commit 或 push；后续提交仍然必须走 `mt work checkpoint` 的 message、verification、agent acceptance 和 push gate。
+
+在 `mt work execute` 内部，`apply-patch` 可以作为编排步骤被调用，但仍必须满足同一套检查：目标分支不能受保护、patch 必须通过 `git apply --check`、项目策略要求验证时必须运行验证、失败时必须记录 blocked follow-up run。编排命令不能把这些检查降级为普通文件写入。
 
 ## 上下文策略
 
@@ -299,6 +385,27 @@ mt run exec ISSUE-xxx --role reviewer --model gpt-5.5
 - commit message 必须符合约定。
 - push 时拒绝受保护分支。
 
+### `mt work execute`
+
+职责：
+
+- 读取 issue、project config、最近 checkpoint 和已有 AgentRun。
+- 根据 issue 状态选择下一个角色 run：`product`、`developer`、`tester`、`reviewer` 或 `coordinator`。
+- 为每个 run 生成 bounded context pack，并通过配置的 runner 执行。
+- 对 patch proposal 执行受控 apply-patch 和验证。
+- 验证通过后按项目策略进入 tester/product acceptance gate。
+- 在达到 `blocked`、`review`、`deliver-ready`、`failed` 或 `--until` 指定状态时停止。
+- 把每一步 run id、输出引用、验证结果、变更文件、剩余风险和下一步写回 issue。
+
+安全约束：
+
+- 必须是显式命令，不能后台常驻或定时偷跑。
+- 只能处理当前 issue 及其明确关联的子 issue。
+- 不能绕过 `required_acceptance_roles`。
+- 不能自动执行业务验收、主分支合入、发布或受保护分支 push。
+- 不能在缺少 project config、目标 repo 或任务分支时猜测执行。
+- 如果连续两次同类验证失败且没有新 patch 或新诊断信息，必须停止为 `blocked`。
+
 ### `mt work deliver`
 
 职责：
@@ -331,6 +438,7 @@ mt run exec ISSUE-xxx --role reviewer --model gpt-5.5
 
 - 每个业务项目使用自己的任务分支。
 - AI/agent 可以提交任务分支。
+- `mt work execute` 可以推进任务分支上的开发、验证和 checkpoint 准备。
 - 不在验收和合入流程之外自动推主分支。
 - 不自动发布。
 
@@ -412,10 +520,21 @@ lease_expires_at: 2026-06-24T00:00:00.000Z
 - epic split
 - context pack
 - AgentRun 创建
+- prompt 导出
+- patch proposal 提取和显式应用
+- patch apply 后验证失败的 blocked follow-up run
 - commit message policy
 - protected branch policy
 - ledger root 解析
 - tool repo 拒绝作为账本 root
+
+新增自动推进层时必须覆盖：
+
+- coordinator 根据缺失验收标准选择 product run。
+- developer patch proposal 应用后触发 tester run。
+- 验证失败时停止为 blocked，并记录 follow-up run。
+- product/developer/tester 验收齐全后进入 review 或 deliver-ready。
+- `work execute` 不会绕过受保护分支、checkpoint message、verification 和 acceptance gate。
 
 命令：
 
@@ -427,8 +546,10 @@ npm test
 ## 当前限制
 
 - `mt run create` 只创建 run 记录，不调用真实模型。
-- 还没有 `mt run complete` / `mt run fail`。
-- 还没有 `mt run prompt`。
+- `mt run apply-patch` 只支持 unified diff patch proposal。
+- `mt run apply-patch` 不自动 commit、push 或回滚验证失败后的工作树变更。
+- 还没有 `mt work execute` 自动团队编排命令。
+- 还没有 coordinator 自动选择 product/developer/tester run。
 - 还没有 GitHub Issues 双向同步。
 - YAML parser 是轻量实现，不是完整 YAML 解析器。
 - `mt sync` 依赖账本仓库自身的 Git remote 和本机认证。
@@ -437,11 +558,13 @@ npm test
 
 建议优先级：
 
-1. `mt issue show <id>`
-2. `mt issue status --project <project>`
-3. `mt run complete` / `mt run fail`
-4. `mt run prompt <id> --role <role>`
-5. `mt work checkpoint` 自动写 verification 结果
-6. ledger repository bootstrap 文档和命令
-7. GitHub Issues 同步适配层
-8. Codex runner / subagent runner 集成
+1. `mt work execute <id> --until review` 的同步 coordinator 编排骨架。
+2. product/developer/tester run 选择策略和 acceptance gate 状态机。
+3. patch proposal apply + verification + tester follow-up 的自动推进。
+4. `mt issue show <id>`。
+5. `mt issue status --project <project>`。
+6. richer patch proposal validation and summaries。
+7. `mt work checkpoint` 自动写 verification 结果。
+8. ledger repository bootstrap 文档和命令。
+9. GitHub Issues 同步适配层。
+10. Codex runner / subagent runner 集成。

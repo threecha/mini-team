@@ -4,7 +4,7 @@ import { assertLedgerRootIsNotToolRepository, ledgerRoot } from "./paths.ts";
 import { initLedger } from "./init.ts";
 import { appendIssue, createChildrenFromEpic, createIssue, listIssues, moveIssue, summarizeEpic } from "./ledger.ts";
 import { buildContextPack } from "./context.ts";
-import { createRun, executeRun, finishRun } from "./run.ts";
+import { applyPatchFromRun, createRun, executeRun, exportRunPrompt, finishRun } from "./run.ts";
 import { syncLedger } from "./sync.ts";
 import { validateDeliveryStatus, workCheckpoint, workDeliver, workResume, workStart } from "./work.ts";
 import type { IssueStatus, IssueType } from "./models.ts";
@@ -27,7 +27,9 @@ Usage:
   mt epic summary <id>
   mt context build <id> [--max-chars 60000]
   mt run create <id> --role coordinator
+  mt run prompt <id> [--role developer] [--patch-proposal]
   mt run exec <id> [--role developer] [--model gpt-5.5]
+  mt run apply-patch <run-id> [--verify] [--follow-up-role developer]
   mt run complete <run-id> --summary <text>
   mt run fail <run-id> --summary <text>
   mt work start <id> [--no-switch] [--allow-dirty]
@@ -192,12 +194,32 @@ async function main(argv: string[]): Promise<void> {
     return;
   }
 
+  if (domain === "run" && action === "prompt") {
+    const id = requireArg(parsed.positional[0], "issue id");
+    console.log(await exportRunPrompt(root, id, {
+      role: stringFlag(parsed.flags, "role"),
+      instructions: stringFlag(parsed.flags, "instructions"),
+      patchProposal: boolFlag(parsed.flags, "patchProposal")
+    }));
+    return;
+  }
+
   if (domain === "run" && action === "exec") {
     const id = requireArg(parsed.positional[0], "issue id");
     console.log(await executeRun(root, id, {
       role: stringFlag(parsed.flags, "role"),
       model: stringFlag(parsed.flags, "model"),
-      instructions: stringFlag(parsed.flags, "instructions")
+      instructions: stringFlag(parsed.flags, "instructions"),
+      patchProposal: boolFlag(parsed.flags, "patchProposal")
+    }));
+    return;
+  }
+
+  if (domain === "run" && action === "apply-patch") {
+    const runId = requireArg(parsed.positional[0], "run id");
+    console.log(await applyPatchFromRun(root, runId, {
+      verify: boolFlag(parsed.flags, "verify"),
+      followUpRole: stringFlag(parsed.flags, "followUpRole")
     }));
     return;
   }
