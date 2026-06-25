@@ -6,7 +6,7 @@ import { appendIssue, createChildrenFromEpic, createIssue, listIssues, moveIssue
 import { buildContextPack } from "./context.ts";
 import { applyPatchFromRun, createRun, executeRun, exportRunPrompt, finishRun } from "./run.ts";
 import { syncLedger } from "./sync.ts";
-import { validateDeliveryStatus, workCheckpoint, workDeliver, workResume, workStart } from "./work.ts";
+import { validateDeliveryStatus, workCheckpoint, workDeliver, workExecute, workResume, workStart } from "./work.ts";
 import type { IssueStatus, IssueType } from "./models.ts";
 
 function help(): string {
@@ -34,6 +34,7 @@ Usage:
   mt run fail <run-id> --summary <text>
   mt work start <id> [--no-switch] [--allow-dirty]
   mt work resume <id>
+  mt work execute <id> --until review
   mt work checkpoint <id> [--message "feat(scope): summary"] [--files a,b] [--verify] [--push]
   mt work deliver <id> --business-accepted [--base main] [--verify] [--push] [--status review|closed]
 `;
@@ -246,6 +247,14 @@ async function main(argv: string[]): Promise<void> {
     if (action === "resume") {
       const id = requireArg(parsed.positional[0], "issue id");
       console.log(await workResume(root, id));
+      return;
+    }
+
+    if (action === "execute") {
+      const id = requireArg(parsed.positional[0], "issue id");
+      console.log(await workExecute(root, id, {
+        until: stringFlag(parsed.flags, "until")
+      }));
       return;
     }
 

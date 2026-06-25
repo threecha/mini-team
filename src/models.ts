@@ -58,6 +58,7 @@ export interface ProjectConfig {
   commit_style?: "conventional" | "freeform";
   forbidden_commit_terms?: string[];
   required_acceptance_roles?: string[];
+  required_delivery_review_roles?: string[];
   acceptance_pass_phrase?: string;
   require_acceptance_before_checkpoint?: boolean;
   require_verification_before_commit?: boolean;

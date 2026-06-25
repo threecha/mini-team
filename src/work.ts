@@ -78,36 +78,139 @@ function runPassesAcceptance(run: AgentRun, passPhrase: string): boolean {
   return run.status === "completed" && (run.summary ?? "").toLowerCase().includes(passPhrase.toLowerCase());
 }
 
+export interface AcceptedRunSnapshot {
+  requiredRoles: string[];
+  acceptedRoles: string[];
+  missingRoles: string[];
+  acceptedRuns: AgentRun[];
+}
+
+export async function inspectAcceptedRuns(root: string, issueId: string, roles: string[], passPhrase: string): Promise<AcceptedRunSnapshot> {
+  const requiredRoles = roles.map(normalizeRole).filter(Boolean);
+  const runs = await listIssueRuns(root, issueId);
+  const acceptedByRole = new Map<string, AgentRun>();
+  for (const run of runs) {
+    if (!runPassesAcceptance(run, passPhrase)) continue;
+    const role = normalizeRole(run.role);
+    if (!acceptedByRole.has(role)) acceptedByRole.set(role, run);
+  }
+
+  const acceptedRoles = requiredRoles.filter((role) => acceptedByRole.has(role));
+  const missingRoles = requiredRoles.filter((role) => !acceptedByRole.has(role));
+  const acceptedRuns = acceptedRoles.map((role) => acceptedByRole.get(role)).filter((run): run is AgentRun => Boolean(run));
+  return { requiredRoles, acceptedRoles, missingRoles, acceptedRuns };
+}
+
+async function requireAcceptedRuns(root: string, issueId: string, roles: string[], passPhrase: string, label: string): Promise<AgentRun[]> {
+  const snapshot = await inspectAcceptedRuns(root, issueId, roles, passPhrase);
+  if (snapshot.requiredRoles.length === 0) return [];
+  if (snapshot.missingRoles.length > 0) {
+    throw new Error([
+      `${label} requires accepted agent runs.`,
+      `Missing accepted roles: ${snapshot.missingRoles.join(", ")}`,
+      `Complete one run per role and include "${passPhrase}" in each run summary.`
+    ].join("\n"));
+  }
+
+  return snapshot.acceptedRuns;
+}
+
 async function requireAgentAcceptance(root: string, issueId: string, project?: ProjectConfig): Promise<void> {
   if (!project?.require_acceptance_before_checkpoint) return;
   const requiredRoles = project.required_acceptance_roles?.map(normalizeRole).filter(Boolean) ?? [];
   if (requiredRoles.length === 0) return;
 
   const passPhrase = project.acceptance_pass_phrase ?? "ACCEPTED";
-  const runs = await listIssueRuns(root, issueId);
-  const acceptedRoles = new Set(
-    runs
-      .filter((run) => runPassesAcceptance(run, passPhrase))
-      .map((run) => normalizeRole(run.role))
-  );
-  const missing = requiredRoles.filter((role) => !acceptedRoles.has(role));
-  if (missing.length > 0) {
-    throw new Error([
-      "Checkpoint requires accepted agent runs before committing or pushing.",
-      `Missing accepted roles: ${missing.join(", ")}`,
-      `Complete one run per role and include "${passPhrase}" in each run summary.`
-    ].join("\n"));
-  }
+  await requireAcceptedRuns(root, issueId, requiredRoles, passPhrase, "Checkpoint");
 }
 
 function defaultBaseBranch(project?: ProjectConfig): string {
   return project?.default_base_branch ?? "main";
 }
 
+function executeAcceptanceRoles(project?: ProjectConfig): string[] {
+  return (project?.required_acceptance_roles ?? ["product", "developer", "tester"])
+    .map(normalizeRole)
+    .filter(Boolean);
+}
+
+async function safeRepoSnapshot(project?: ProjectConfig): Promise<string[]> {
+  if (!project?.repo) return ["Repo: unconfigured"];
+  const branch = await currentBranch(project.repo).catch((error) => `unknown (${error instanceof Error ? error.message : String(error)})`);
+  const commit = await currentCommit(project.repo).catch((error) => `unknown (${error instanceof Error ? error.message : String(error)})`);
+  const status = await gitStatus(project.repo).catch((error) => error instanceof Error ? error.message : String(error));
+  return [
+    `Repo: \`${project.repo}\``,
+    `Current branch: \`${branch}\``,
+    `Current commit: \`${commit}\``,
+    "Git status:",
+    "```",
+    status || "clean",
+    "```"
+  ];
+}
+
 function validateDeliveryStatus(status?: string): IssueStatus | undefined {
   if (!status) return undefined;
   if (status === "review" || status === "closed") return status;
   throw new Error("Delivery status must be review or closed.");
+}
+
+export async function workExecute(root: string, issueId: string, options: { until?: string } = {}): Promise<string> {
+  const until = options.until ?? "review";
+  if (until !== "review") {
+    throw new Error("Read-only work execute currently supports --until review only.");
+  }
+
+  const issue = await findIssue(root, issueId);
+  const project = await loadProject(root, issue.frontmatter.project);
+  const passPhrase = project?.acceptance_pass_phrase ?? "ACCEPTED";
+  const acceptance = await inspectAcceptedRuns(root, issueId, executeAcceptanceRoles(project), passPhrase);
+  const review = await inspectAcceptedRuns(root, issueId, project?.required_delivery_review_roles ?? [], passPhrase);
+  const repoSnapshot = await safeRepoSnapshot(project);
+
+  let executionState: string;
+  let nextRole = "none";
+  let nextAction: string;
+  let reason: string;
+
+  if (acceptance.missingRoles.length > 0) {
+    nextRole = acceptance.missingRoles[0];
+    executionState = "needs-agent-acceptance";
+    nextAction = `run ${nextRole} agent`;
+    reason = `Missing accepted ${nextRole} AgentRun for issue acceptance.`;
+  } else if (review.missingRoles.length > 0) {
+    nextRole = review.missingRoles[0];
+    executionState = "review";
+    nextAction = `run ${nextRole} delivery review`;
+    reason = `Delivery review pending; missing accepted ${nextRole} AgentRun.`;
+  } else if (review.requiredRoles.length > 0) {
+    executionState = "deliver-ready";
+    nextAction = "wait for explicit business acceptance, then run mt work deliver";
+    reason = "Issue acceptance and configured delivery review are accepted.";
+  } else {
+    executionState = "review-ready";
+    nextAction = "review accepted work";
+    reason = "Required product, developer, and tester acceptance roles are accepted.";
+  }
+
+  const lines = [
+    `Work execute coordinator decision for ${issue.frontmatter.id}.`,
+    `Until: \`${until}\``,
+    `Execution state: \`${executionState}\``,
+    `Next role: \`${nextRole}\``,
+    `Next action: ${nextAction}`,
+    `Reason: ${reason}`,
+    `Accepted issue roles: ${acceptance.acceptedRoles.join(", ") || "none"}`,
+    `Missing issue roles: ${acceptance.missingRoles.join(", ") || "none"}`,
+    `Accepted delivery review roles: ${review.acceptedRoles.join(", ") || "none"}`,
+    `Missing delivery review roles: ${review.missingRoles.join(", ") || "none"}`,
+    ...repoSnapshot
+  ];
+
+  await appendIssue(root, issueId, lines.join("\n"));
+
+  return lines.join("\n");
 }
 
 export async function workStart(root: string, issueId: string, options: { noSwitch?: boolean; allowDirty?: boolean } = {}): Promise<string> {

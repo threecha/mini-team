@@ -9,7 +9,7 @@ import { appendIssue, createChildrenFromEpic, createIssue, findIssue, listIssues
 import { buildContextPack } from "../src/context.ts";
 import { applyPatchFromRun, createRun, executeRun, exportRunPrompt, finishRun } from "../src/run.ts";
 import { validateCommitMessage } from "../src/commit-policy.ts";
-import { isProtectedBranch, workCheckpoint, workDeliver } from "../src/work.ts";
+import { isProtectedBranch, workCheckpoint, workDeliver, workExecute } from "../src/work.ts";
 
 function git(cwd: string, args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -54,6 +54,47 @@ function runIdFromResult(result: string): string {
   assert.ok(match, `expected run id in result: ${result}`);
   return match[1];
 }
+
+function mt(args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, ["src/cli.ts", ...args], {
+      cwd: join(import.meta.dirname, ".."),
+      stdio: ["ignore", "pipe", "pipe"]
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => stdout += String(chunk));
+    child.stderr.on("data", (chunk) => stderr += String(chunk));
+    child.on("close", (code) => resolve({ code: code ?? 1, stdout, stderr }));
+  });
+}
+
+async function configureExecuteProject(root: string, repo: string, reviewer = false): Promise<void> {
+  await writeFile(join(root, "projects", "example-project.yml"), `key: example-project
+repo: ${repo}
+default_base_branch: main
+required_acceptance_roles:
+  - product
+  - developer
+  - tester
+${reviewer ? `required_delivery_review_roles:
+  - reviewer
+` : ""}acceptance_pass_phrase: ACCEPTED
+require_acceptance_before_checkpoint: true
+require_verification_before_commit: true
+`);
+}
+
+async function acceptRole(root: string, issueId: string, role: string): Promise<void> {
+  const run = await createRun(root, issueId, role);
+  await finishRun(root, run.run_id, "completed", `ACCEPTED ${role}: passed.`);
+}
+
+test("CLI help includes work execute", async () => {
+  const result = await mt(["--help"]);
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(result.stdout, /mt work execute <id> --until review/);
+});
 
 test("issue lifecycle supports create append move close", async () => {
   const root = await tempRoot();
@@ -408,6 +449,135 @@ require_verification_before_commit: true
     await workCheckpoint(root, issue.frontmatter.id, { message: "feat(gate): add feature", verify: true });
 
     assert.equal(await git(repo, ["log", "-1", "--pretty=%s"]), "feat(gate): add feature");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(repo, { recursive: true, force: true });
+  }
+});
+
+test("work execute chooses product when product acceptance is missing", async () => {
+  const root = await tempRoot();
+  const repo = await mkdtemp(join(tmpdir(), "miniteam-repo-"));
+  try {
+    await initGitRepo(repo, "work/issue-execute-product");
+    await configureExecuteProject(root, repo);
+    const issue = await createIssue(root, { title: "Execute needs product", project: "example-project" });
+
+    const result = await workExecute(root, issue.frontmatter.id, { until: "review" });
+
+    assert.match(result, /Next role: `product`/);
+    assert.match(result, /Missing accepted product AgentRun/);
+    const refreshed = await findIssue(root, issue.frontmatter.id);
+    assert.match(refreshed.body, /Work execute coordinator decision/);
+    assert.match(refreshed.body, /Next role: `product`/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(repo, { recursive: true, force: true });
+  }
+});
+
+test("work execute chooses developer when developer acceptance is missing", async () => {
+  const root = await tempRoot();
+  const repo = await mkdtemp(join(tmpdir(), "miniteam-repo-"));
+  try {
+    await initGitRepo(repo, "work/issue-execute-developer");
+    await configureExecuteProject(root, repo);
+    const issue = await createIssue(root, { title: "Execute needs developer", project: "example-project" });
+    await acceptRole(root, issue.frontmatter.id, "product");
+
+    const result = await workExecute(root, issue.frontmatter.id, { until: "review" });
+
+    assert.match(result, /Next role: `developer`/);
+    assert.match(result, /Missing accepted developer AgentRun/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(repo, { recursive: true, force: true });
+  }
+});
+
+test("work execute chooses tester when tester acceptance is missing", async () => {
+  const root = await tempRoot();
+  const repo = await mkdtemp(join(tmpdir(), "miniteam-repo-"));
+  try {
+    await initGitRepo(repo, "work/issue-execute-tester");
+    await configureExecuteProject(root, repo);
+    const issue = await createIssue(root, { title: "Execute needs tester", project: "example-project" });
+    await acceptRole(root, issue.frontmatter.id, "product");
+    await acceptRole(root, issue.frontmatter.id, "developer");
+
+    const result = await workExecute(root, issue.frontmatter.id, { until: "review" });
+
+    assert.match(result, /Next role: `tester`/);
+    assert.match(result, /Missing accepted tester AgentRun/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(repo, { recursive: true, force: true });
+  }
+});
+
+test("work execute reports review-ready when product developer and tester are accepted", async () => {
+  const root = await tempRoot();
+  const repo = await mkdtemp(join(tmpdir(), "miniteam-repo-"));
+  try {
+    await initGitRepo(repo, "work/issue-execute-review");
+    await configureExecuteProject(root, repo);
+    const issue = await createIssue(root, { title: "Execute review ready", project: "example-project" });
+    for (const role of ["product", "developer", "tester"]) {
+      await acceptRole(root, issue.frontmatter.id, role);
+    }
+
+    const result = await workExecute(root, issue.frontmatter.id, { until: "review" });
+
+    assert.match(result, /Execution state: `review-ready`/);
+    assert.match(result, /Next role: `none`/);
+    const refreshed = await findIssue(root, issue.frontmatter.id);
+    assert.equal(refreshed.frontmatter.status, "open");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(repo, { recursive: true, force: true });
+  }
+});
+
+test("work execute reports delivery review pending when reviewer is configured but missing", async () => {
+  const root = await tempRoot();
+  const repo = await mkdtemp(join(tmpdir(), "miniteam-repo-"));
+  try {
+    await initGitRepo(repo, "work/issue-execute-reviewer");
+    await configureExecuteProject(root, repo, true);
+    const issue = await createIssue(root, { title: "Execute needs reviewer", project: "example-project" });
+    for (const role of ["product", "developer", "tester"]) {
+      await acceptRole(root, issue.frontmatter.id, role);
+    }
+
+    const result = await workExecute(root, issue.frontmatter.id, { until: "review" });
+
+    assert.match(result, /Execution state: `review`/);
+    assert.match(result, /Next role: `reviewer`/);
+    assert.match(result, /Delivery review pending/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(repo, { recursive: true, force: true });
+  }
+});
+
+test("work execute reports deliver-ready only in progress log when reviewer is accepted", async () => {
+  const root = await tempRoot();
+  const repo = await mkdtemp(join(tmpdir(), "miniteam-repo-"));
+  try {
+    await initGitRepo(repo, "work/issue-execute-deliver");
+    await configureExecuteProject(root, repo, true);
+    const issue = await createIssue(root, { title: "Execute deliver ready", project: "example-project" });
+    for (const role of ["product", "developer", "tester", "reviewer"]) {
+      await acceptRole(root, issue.frontmatter.id, role);
+    }
+
+    const result = await workExecute(root, issue.frontmatter.id, { until: "review" });
+
+    assert.match(result, /Execution state: `deliver-ready`/);
+    const refreshed = await findIssue(root, issue.frontmatter.id);
+    assert.equal(refreshed.frontmatter.status, "open");
+    assert.equal(Object.hasOwn(refreshed.frontmatter, "deliver-ready"), false);
+    assert.match(refreshed.body, /Execution state: `deliver-ready`/);
   } finally {
     await rm(root, { recursive: true, force: true });
     await rm(repo, { recursive: true, force: true });
